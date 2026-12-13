@@ -61,15 +61,25 @@ jobs:
           sudo apt-get install -y ninja-build
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          export ANDROID_SDK_ROOT="${SDK_ROOT}"
+          export ANDROID_HOME="${SDK_ROOT}"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -type f -name sdkmanager 2>/dev/null | head -n 1)"
+          if [ -z "${SDKMANAGER}" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          test -n "${SDKMANAGER}"
+          echo "SDKMANAGER=${SDKMANAGER}" >> "$GITHUB_ENV"
 
       - name: Install NDK
         run: |
           if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -f "${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" ]; then
-            yes | sdkmanager --licenses >/dev/null || true
-            sdkmanager --install "ndk;27.2.12479018"
-            SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"
-            NDK_HOME="${SDK_ROOT}/ndk/27.2.12479018"
+            yes | "${SDKMANAGER}" --licenses >/dev/null || true
+            "${SDKMANAGER}" --install "ndk;27.2.12479018"
+            NDK_HOME="${ANDROID_SDK_ROOT}/ndk/27.2.12479018"
             echo "ANDROID_NDK_HOME=${NDK_HOME}" >> "$GITHUB_ENV"
             export ANDROID_NDK_HOME="${NDK_HOME}"
           fi

@@ -56,13 +56,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure
-        run: cmake -S . -B build -A x64
+        run: cmake -S . -B build -A x64 -DCHUPA_WERROR=ON
 
-      - name: Build core, packer, and tests
+      - name: Build core, CLI, packer, and tests
         run: cmake --build build --config Debug --parallel
 
-      - name: Run header test
-        run: ctest --test-dir build -C Debug -R chupa_header_self_contained --output-on-failure
+      - name: Run header and CLI tests
+        run: ctest --test-dir build -C Debug -R "chupa_(header_self_contained|cli_test)" --output-on-failure
 
   macos:
     name: macOS (Cocoa + WKWebView)
@@ -74,8 +74,8 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCHUPA_WERROR=ON
 
-      - name: Build core, packer, and tests
+      - name: Build core, CLI, packer, and tests
         run: cmake --build build --parallel
 
-      - name: Run header test
-        run: ctest --test-dir build -R chupa_header_self_contained --output-on-failure
+      - name: Run header and CLI tests
+        run: ctest --test-dir build -R "chupa_(header_self_contained|cli_test)" --output-on-failure

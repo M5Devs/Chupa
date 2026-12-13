@@ -158,6 +158,11 @@ add_executable(chupa_packer tools/chupa_packer.cpp)
 target_compile_features(chupa_packer PRIVATE cxx_std_20)
 target_compile_options(chupa_packer PRIVATE ${CHUPA_WARNING_FLAGS})
 
+add_executable(chupa tools/chupa_cli.cpp tools/process.cpp)
+target_compile_features(chupa PRIVATE cxx_std_20)
+target_link_libraries(chupa PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(chupa PRIVATE ${CHUPA_WARNING_FLAGS})
+
 include(cmake/ChupaAssets.cmake)
 
 include(CTest)
@@ -194,6 +199,19 @@ if(BUILD_TESTING)
   target_compile_options(chupa_window_test PRIVATE ${CHUPA_WARNING_FLAGS})
   add_test(NAME chupa_window_test COMMAND chupa_window_test)
 
+  add_executable(chupa_cli_test tests/cli_test.cpp tools/process.cpp)
+  target_compile_features(chupa_cli_test PRIVATE cxx_std_20)
+  target_include_directories(chupa_cli_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+  target_link_libraries(chupa_cli_test PRIVATE nlohmann_json::nlohmann_json)
+  target_compile_options(chupa_cli_test PRIVATE ${CHUPA_WARNING_FLAGS})
+  add_test(NAME chupa_cli_test
+    COMMAND chupa_cli_test $<TARGET_FILE:chupa> ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(chupa_cli_test PROPERTIES TIMEOUT 600)
+  if(CHUPA_TEST_ENV)
+    set_tests_properties(chupa_cli_test PROPERTIES
+      ENVIRONMENT "${CHUPA_TEST_ENV}")
+  endif()
+
   set(CHUPA_GUI_TESTS
     chupa_smoke_test chupa_ipc_test chupa_assets_test chupa_window_test)
   set_tests_properties(${CHUPA_GUI_TESTS} PROPERTIES TIMEOUT 60)
@@ -204,4 +222,5 @@ if(BUILD_TESTING)
 endif()
 
 install(TARGETS chupa_core ARCHIVE DESTINATION lib)
+install(TARGETS chupa chupa_packer RUNTIME DESTINATION bin)
 install(DIRECTORY include/ DESTINATION include)

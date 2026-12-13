@@ -9,3 +9,6 @@ compile_commands.json
 *.dll
 *.exe
 .cache/
+
+# Local design reference; the tracked logo is assets/chupa-logo.svg
+/chupa.png

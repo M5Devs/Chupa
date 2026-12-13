@@ -227,9 +227,9 @@ struct WindowsState : std::enable_shared_from_this<WindowsState> {
     auto handler =
         Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
             [weak](HRESULT controller_result,
-                   ICoreWebView2Controller* controller) -> HRESULT {
+                   ICoreWebView2Controller* ctrl) -> HRESULT {
               if (auto state = weak.lock()) {
-                return state->on_controller_created(controller_result, controller);
+                return state->on_controller_created(controller_result, ctrl);
               }
               return S_OK;
             });
@@ -570,9 +570,9 @@ Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
   auto weak = std::weak_ptr<WindowsState>(impl_->state);
   auto handler =
       Microsoft::WRL::Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-          [weak](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
+          [weak](HRESULT env_result, ICoreWebView2Environment* env) -> HRESULT {
             if (auto state = weak.lock()) {
-              return state->on_environment_created(result, environment);
+              return state->on_environment_created(env_result, env);
             }
             return S_OK;
           });

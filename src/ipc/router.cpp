@@ -13,9 +13,13 @@ constexpr char kShim[] = R"JS((function () {
 
   if (typeof chupa.postMessage !== "function") {
     chupa.postMessage = function (message) {
+      var text = String(message);
       if (window.webkit && window.webkit.messageHandlers &&
           window.webkit.messageHandlers.chupa) {
-        window.webkit.messageHandlers.chupa.postMessage(String(message));
+        window.webkit.messageHandlers.chupa.postMessage(text);
+      } else if (window.chrome && window.chrome.webview &&
+                 typeof window.chrome.webview.postMessage === "function") {
+        window.chrome.webview.postMessage(text);
       }
     };
   }

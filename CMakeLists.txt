@@ -5,23 +5,28 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(APPLE)
+  enable_language(OBJCXX)
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
 
 option(CHUPA_WERROR "Treat compiler warnings as errors" OFF)
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
-
-pkg_check_modules(WEBKIT2GTK IMPORTED_TARGET webkit2gtk-4.1)
-if(WEBKIT2GTK_FOUND)
-  set(CHUPA_WEBKIT_PACKAGE "webkit2gtk-4.1")
-else()
-  pkg_check_modules(WEBKIT2GTK REQUIRED IMPORTED_TARGET webkit2gtk-4.0)
-  set(CHUPA_WEBKIT_PACKAGE "webkit2gtk-4.0")
+set(CHUPA_WARNING_FLAGS "")
+if(MSVC)
+  list(APPEND CHUPA_WARNING_FLAGS /W4)
+  if(CHUPA_WERROR)
+    list(APPEND CHUPA_WARNING_FLAGS /WX)
+  endif()
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  list(APPEND CHUPA_WARNING_FLAGS -Wall -Wextra)
+  if(CHUPA_WERROR)
+    list(APPEND CHUPA_WARNING_FLAGS -Werror)
+  endif()
 endif()
-message(STATUS "Chupa: using ${CHUPA_WEBKIT_PACKAGE} ${WEBKIT2GTK_VERSION}")
 
 find_package(nlohmann_json QUIET)
 if(NOT nlohmann_json_FOUND)
@@ -35,31 +40,119 @@ if(NOT nlohmann_json_FOUND)
   FetchContent_MakeAvailable(nlohmann_json)
 endif()
 
-set(CHUPA_WARNING_FLAGS "")
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  list(APPEND CHUPA_WARNING_FLAGS -Wall -Wextra)
-  if(CHUPA_WERROR)
-    list(APPEND CHUPA_WARNING_FLAGS -Werror)
-  endif()
-endif()
+set(CHUPA_PLATFORM_SOURCES)
+set(CHUPA_PLATFORM_LIBRARIES)
+set(CHUPA_PLATFORM_INCLUDE_DIRS)
+set(CHUPA_TEST_ENV "")
 
-set(CHUPA_TEST_ENV
-  "WEBKIT_DISABLE_COMPOSITING_MODE=1;WEBKIT_DISABLE_DMABUF_RENDERER=1;WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1;LIBGL_ALWAYS_SOFTWARE=1;GDK_BACKEND=x11;NO_AT_BRIDGE=1")
+if(WIN32)
+  set(CHUPA_WEBVIEW2_VERSION "1.0.4370.26" CACHE STRING
+      "Microsoft.Web.WebView2 NuGet package version")
+  set(CHUPA_WEBVIEW2_ROOT "${CMAKE_BINARY_DIR}/_deps/webview2")
+  set(CHUPA_WEBVIEW2_HEADER "${CHUPA_WEBVIEW2_ROOT}/build/native/include/WebView2.h")
+
+  if(NOT EXISTS "${CHUPA_WEBVIEW2_HEADER}")
+    set(CHUPA_WEBVIEW2_ARCHIVE "${CMAKE_BINARY_DIR}/_deps/webview2.nupkg")
+    message(STATUS "Chupa: downloading Microsoft.Web.WebView2 ${CHUPA_WEBVIEW2_VERSION}")
+    file(DOWNLOAD
+      "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/${CHUPA_WEBVIEW2_VERSION}"
+      "${CHUPA_WEBVIEW2_ARCHIVE}"
+      SHOW_PROGRESS
+      TLS_VERIFY ON
+      STATUS CHUPA_WEBVIEW2_DOWNLOAD_STATUS)
+    list(GET CHUPA_WEBVIEW2_DOWNLOAD_STATUS 0 CHUPA_WEBVIEW2_DOWNLOAD_CODE)
+    if(NOT CHUPA_WEBVIEW2_DOWNLOAD_CODE EQUAL 0)
+      list(GET CHUPA_WEBVIEW2_DOWNLOAD_STATUS 1 CHUPA_WEBVIEW2_DOWNLOAD_ERROR)
+      message(FATAL_ERROR "Chupa: failed to download WebView2: ${CHUPA_WEBVIEW2_DOWNLOAD_ERROR}")
+    endif()
+
+    file(MAKE_DIRECTORY "${CHUPA_WEBVIEW2_ROOT}")
+    execute_process(
+      COMMAND "${CMAKE_COMMAND}" -E tar xf "${CHUPA_WEBVIEW2_ARCHIVE}"
+      WORKING_DIRECTORY "${CHUPA_WEBVIEW2_ROOT}"
+      RESULT_VARIABLE CHUPA_WEBVIEW2_EXTRACT_RESULT)
+    if(NOT CHUPA_WEBVIEW2_EXTRACT_RESULT EQUAL 0)
+      message(FATAL_ERROR "Chupa: failed to extract the WebView2 NuGet package")
+    endif()
+  endif()
+
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|arm64|aarch64")
+      set(CHUPA_WEBVIEW2_ARCH "arm64")
+    else()
+      set(CHUPA_WEBVIEW2_ARCH "x64")
+    endif()
+  else()
+    set(CHUPA_WEBVIEW2_ARCH "x86")
+  endif()
+
+  set(CHUPA_WEBVIEW2_LOADER
+      "${CHUPA_WEBVIEW2_ROOT}/build/native/${CHUPA_WEBVIEW2_ARCH}/WebView2LoaderStatic.lib")
+  if(NOT EXISTS "${CHUPA_WEBVIEW2_LOADER}")
+    message(FATAL_ERROR "Chupa: WebView2LoaderStatic.lib not found at ${CHUPA_WEBVIEW2_LOADER}")
+  endif()
+
+  add_library(chupa_webview2_loader STATIC IMPORTED)
+  set_target_properties(chupa_webview2_loader PROPERTIES
+    IMPORTED_LOCATION "${CHUPA_WEBVIEW2_LOADER}")
+
+  list(APPEND CHUPA_PLATFORM_SOURCES src/platform/windows/webview_windows.cpp)
+  list(APPEND CHUPA_PLATFORM_LIBRARIES
+    chupa_webview2_loader user32 ole32 shlwapi advapi32 version)
+  list(APPEND CHUPA_PLATFORM_INCLUDE_DIRS
+    "${CHUPA_WEBVIEW2_ROOT}/build/native/include")
+elseif(APPLE)
+  find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
+  find_library(WEBKIT_FRAMEWORK WebKit REQUIRED)
+
+  list(APPEND CHUPA_PLATFORM_SOURCES src/platform/macos/webview_macos.mm)
+  list(APPEND CHUPA_PLATFORM_LIBRARIES ${COCOA_FRAMEWORK} ${WEBKIT_FRAMEWORK})
+  set_source_files_properties(src/platform/macos/webview_macos.mm
+    PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+else()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
+
+  pkg_check_modules(WEBKIT2GTK IMPORTED_TARGET webkit2gtk-4.1)
+  if(WEBKIT2GTK_FOUND)
+    set(CHUPA_WEBKIT_PACKAGE "webkit2gtk-4.1")
+  else()
+    pkg_check_modules(WEBKIT2GTK REQUIRED IMPORTED_TARGET webkit2gtk-4.0)
+    set(CHUPA_WEBKIT_PACKAGE "webkit2gtk-4.0")
+  endif()
+  message(STATUS "Chupa: using ${CHUPA_WEBKIT_PACKAGE} ${WEBKIT2GTK_VERSION}")
+
+  list(APPEND CHUPA_PLATFORM_SOURCES src/platform/linux/webview_linux.cpp)
+  list(APPEND CHUPA_PLATFORM_LIBRARIES PkgConfig::GTK3 PkgConfig::WEBKIT2GTK)
+  set(CHUPA_TEST_ENV
+    "WEBKIT_DISABLE_COMPOSITING_MODE=1;WEBKIT_DISABLE_DMABUF_RENDERER=1;WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1;LIBGL_ALWAYS_SOFTWARE=1;GDK_BACKEND=x11;NO_AT_BRIDGE=1")
+endif()
 
 add_library(chupa_core STATIC
   src/assets.cpp
   src/ipc/router.cpp
-  src/platform/linux/webview_linux.cpp)
+  ${CHUPA_PLATFORM_SOURCES})
 add_library(chupa::core ALIAS chupa_core)
 target_compile_features(chupa_core PUBLIC cxx_std_20)
 target_include_directories(chupa_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
-target_link_libraries(chupa_core PUBLIC
-  PkgConfig::GTK3
-  PkgConfig::WEBKIT2GTK
-  nlohmann_json::nlohmann_json)
+target_link_libraries(chupa_core PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(chupa_core PRIVATE ${CHUPA_PLATFORM_LIBRARIES})
+if(CHUPA_PLATFORM_INCLUDE_DIRS)
+  target_include_directories(chupa_core PRIVATE ${CHUPA_PLATFORM_INCLUDE_DIRS})
+endif()
 target_compile_options(chupa_core PRIVATE ${CHUPA_WARNING_FLAGS})
+
+if(APPLE)
+  set_property(TARGET chupa_core PROPERTY OBJCXX_STANDARD 20)
+  set_property(TARGET chupa_core PROPERTY OBJCXX_STANDARD_REQUIRED ON)
+endif()
+
+if(WIN32)
+  target_compile_definitions(chupa_core PRIVATE
+    UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
 
 add_executable(chupa_packer tools/chupa_packer.cpp)
 target_compile_features(chupa_packer PRIVATE cxx_std_20)
@@ -95,9 +188,19 @@ if(BUILD_TESTING)
   chupa_embed_assets(TARGET chupa_assets_test DIR tests/fixtures/web NAMESPACE test_assets)
   add_test(NAME chupa_assets_test COMMAND chupa_assets_test)
 
-  set_tests_properties(chupa_smoke_test chupa_ipc_test chupa_assets_test PROPERTIES
-    TIMEOUT 60
-    ENVIRONMENT "${CHUPA_TEST_ENV}")
+  add_executable(chupa_window_test tests/window_test.cpp)
+  target_compile_features(chupa_window_test PRIVATE cxx_std_20)
+  target_link_libraries(chupa_window_test PRIVATE chupa::core)
+  target_compile_options(chupa_window_test PRIVATE ${CHUPA_WARNING_FLAGS})
+  add_test(NAME chupa_window_test COMMAND chupa_window_test)
+
+  set(CHUPA_GUI_TESTS
+    chupa_smoke_test chupa_ipc_test chupa_assets_test chupa_window_test)
+  set_tests_properties(${CHUPA_GUI_TESTS} PROPERTIES TIMEOUT 60)
+  if(CHUPA_TEST_ENV)
+    set_tests_properties(${CHUPA_GUI_TESTS} PROPERTIES
+      ENVIRONMENT "${CHUPA_TEST_ENV}")
+  endif()
 endif()
 
 install(TARGETS chupa_core ARCHIVE DESTINATION lib)

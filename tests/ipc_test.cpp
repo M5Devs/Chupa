@@ -13,6 +13,13 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#include <stdlib.h>
+#define CHUPA_SET_ENV(name, value, overwrite) _putenv_s(name, value)
+#else
+#define CHUPA_SET_ENV(name, value, overwrite) setenv(name, value, overwrite)
+#endif
+
 namespace {
 
 const std::string kSpecial = "quote \" backslash \\ newline\n unicode \xE2\x9C\x93";
@@ -121,12 +128,12 @@ constexpr char kHtml[] = R"HTML(<!doctype html>
 }  // namespace
 
 int main() {
-  setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", 0);
-  setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
-  setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", 0);
-  setenv("LIBGL_ALWAYS_SOFTWARE", "1", 0);
-  setenv("GDK_BACKEND", "x11", 0);
-  setenv("NO_AT_BRIDGE", "1", 0);
+  CHUPA_SET_ENV("WEBKIT_DISABLE_COMPOSITING_MODE", "1", 0);
+  CHUPA_SET_ENV("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
+  CHUPA_SET_ENV("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", 0);
+  CHUPA_SET_ENV("LIBGL_ALWAYS_SOFTWARE", "1", 0);
+  CHUPA_SET_ENV("GDK_BACKEND", "x11", 0);
+  CHUPA_SET_ENV("NO_AT_BRIDGE", "1", 0);
 
   try {
     chupa::AppConfig config;

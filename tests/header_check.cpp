@@ -23,5 +23,26 @@ static_assert(std::is_same_v<decltype(&chupa::Window::eval_js),
 static_assert(std::is_same_v<decltype(&chupa::Window::on_message),
                              void (chupa::Window::*)(
                                  std::function<void(std::string_view)>)>);
+static_assert(std::is_same_v<decltype(&chupa::Window::set_title),
+                             void (chupa::Window::*)(std::string_view)>);
+static_assert(std::is_same_v<decltype(&chupa::Window::set_size),
+                             void (chupa::Window::*)(int, int)>);
+static_assert(std::is_same_v<decltype(&chupa::Window::set_min_size),
+                             void (chupa::Window::*)(int, int)>);
+static_assert(std::is_same_v<decltype(&chupa::Window::set_resizable),
+                             void (chupa::Window::*)(bool)>);
+static_assert(std::is_same_v<decltype(&chupa::Window::set_decorations),
+                             void (chupa::Window::*)(bool)>);
+static_assert(std::is_same_v<decltype(&chupa::Window::minimize), void (chupa::Window::*)()>);
+static_assert(std::is_same_v<decltype(&chupa::Window::maximize), void (chupa::Window::*)()>);
+static_assert(std::is_same_v<decltype(&chupa::Window::center), void (chupa::Window::*)()>);
+static_assert(std::is_same_v<decltype(&chupa::Window::open_devtools),
+                             void (chupa::Window::*)()>);
+
+static_assert(std::is_same_v<decltype(chupa::AppConfig::resizable), bool>);
+static_assert(std::is_same_v<decltype(chupa::AppConfig::decorations), bool>);
+static_assert(std::is_same_v<decltype(chupa::AppConfig::devtools), bool>);
+static_assert(std::is_same_v<decltype(chupa::AppConfig::min_width), int>);
+static_assert(std::is_same_v<decltype(chupa::AppConfig::min_height), int>);
 
 int main() { return 0; }

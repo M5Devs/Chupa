@@ -19,6 +19,11 @@ struct AppConfig {
   std::string title = "Chupa";
   int width = 800;
   int height = 600;
+  bool resizable = true;
+  bool decorations = true;
+  bool devtools = false;
+  int min_width = 0;
+  int min_height = 0;
 };
 
 class Window {
@@ -35,6 +40,16 @@ class Window {
   void navigate(std::string_view url);
   void eval_js(std::string_view script);
   void on_message(std::function<void(std::string_view)> cb);
+
+  void set_title(std::string_view title);
+  void set_size(int width, int height);
+  void set_min_size(int width, int height);
+  void set_resizable(bool resizable);
+  void set_decorations(bool decorated);
+  void minimize();
+  void maximize();
+  void center();
+  void open_devtools();
 
   // Replaces the in-memory chupa:// asset bundle.
   void set_assets(AssetBundle bundle);
@@ -98,6 +113,16 @@ class App {
   App& operator=(App&&) = delete;
 
   Window& window();
+
+  void set_title(std::string_view title) { window().set_title(title); }
+  void set_size(int width, int height) { window().set_size(width, height); }
+  void set_min_size(int width, int height) { window().set_min_size(width, height); }
+  void set_resizable(bool resizable) { window().set_resizable(resizable); }
+  void set_decorations(bool decorated) { window().set_decorations(decorated); }
+  void minimize() { window().minimize(); }
+  void maximize() { window().maximize(); }
+  void center() { window().center(); }
+  void open_devtools() { window().open_devtools(); }
 
   void set_assets(AssetBundle bundle) { window().set_assets(std::move(bundle)); }
 

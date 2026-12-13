@@ -4,6 +4,7 @@
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -211,6 +212,17 @@ Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
   gtk_window_set_title(GTK_WINDOW(impl_->window), impl_->config.title.c_str());
   gtk_window_set_default_size(GTK_WINDOW(impl_->window), impl_->config.width,
                               impl_->config.height);
+  gtk_window_set_resizable(GTK_WINDOW(impl_->window),
+                           impl_->config.resizable ? TRUE : FALSE);
+  gtk_window_set_decorated(GTK_WINDOW(impl_->window),
+                           impl_->config.decorations ? TRUE : FALSE);
+  if (impl_->config.min_width > 0 || impl_->config.min_height > 0) {
+    GdkGeometry geometry{};
+    geometry.min_width = std::max(0, impl_->config.min_width);
+    geometry.min_height = std::max(0, impl_->config.min_height);
+    gtk_window_set_geometry_hints(GTK_WINDOW(impl_->window), nullptr, &geometry,
+                                  GDK_HINT_MIN_SIZE);
+  }
 
   auto scheme_handler = std::make_unique<ChupaSchemeHandler>();
   scheme_handler->assets = impl_->assets;
@@ -241,6 +253,12 @@ Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
 
   impl_->content_manager =
       webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(impl_->webview));
+
+  if (WebKitSettings* settings =
+          webkit_web_view_get_settings(WEBKIT_WEB_VIEW(impl_->webview))) {
+    webkit_settings_set_enable_developer_extras(settings,
+                                                impl_->config.devtools ? TRUE : FALSE);
+  }
 
   if (!webkit_user_content_manager_register_script_message_handler(impl_->content_manager,
                                                                     "chupa")) {
@@ -328,6 +346,101 @@ void Window::eval_js(std::string_view script) {
 
 void Window::on_message(std::function<void(std::string_view)> cb) {
   impl_->message_callback = std::move(cb);
+}
+
+void Window::set_title(std::string_view title) {
+  if (impl_->window == nullptr) {
+    return;
+  }
+  const std::string owned = to_string(title);
+  gtk_window_set_title(GTK_WINDOW(impl_->window), owned.c_str());
+}
+
+void Window::set_size(int width, int height) {
+  if (impl_->window == nullptr) {
+    return;
+  }
+  gtk_window_resize(GTK_WINDOW(impl_->window), std::max(1, width), std::max(1, height));
+}
+
+void Window::set_min_size(int width, int height) {
+  if (impl_->window == nullptr) {
+    return;
+  }
+  GdkGeometry geometry{};
+  geometry.min_width = std::max(0, width);
+  geometry.min_height = std::max(0, height);
+  gtk_window_set_geometry_hints(GTK_WINDOW(impl_->window), nullptr, &geometry,
+                                GDK_HINT_MIN_SIZE);
+}
+
+void Window::set_resizable(bool resizable) {
+  if (impl_->window != nullptr) {
+    gtk_window_set_resizable(GTK_WINDOW(impl_->window), resizable ? TRUE : FALSE);
+  }
+}
+
+void Window::set_decorations(bool decorated) {
+  if (impl_->window != nullptr) {
+    gtk_window_set_decorated(GTK_WINDOW(impl_->window), decorated ? TRUE : FALSE);
+  }
+}
+
+void Window::minimize() {
+  if (impl_->window != nullptr) {
+    gtk_window_iconify(GTK_WINDOW(impl_->window));
+  }
+}
+
+void Window::maximize() {
+  if (impl_->window != nullptr) {
+    gtk_window_maximize(GTK_WINDOW(impl_->window));
+  }
+}
+
+void Window::center() {
+  if (impl_->window == nullptr) {
+    return;
+  }
+
+  GtkWindow* window = GTK_WINDOW(impl_->window);
+  GdkWindow* gdk_window = gtk_widget_get_window(impl_->window);
+  GdkDisplay* display = gdk_window != nullptr
+                            ? gdk_window_get_display(gdk_window)
+                            : gtk_widget_get_display(impl_->window);
+  GdkMonitor* monitor =
+      gdk_window != nullptr ? gdk_display_get_monitor_at_window(display, gdk_window) : nullptr;
+  if (monitor == nullptr && display != nullptr && gdk_display_get_n_monitors(display) > 0) {
+    monitor = gdk_display_get_monitor(display, 0);
+  }
+
+  if (monitor == nullptr) {
+    gtk_window_set_position(window, GTK_WIN_POS_CENTER);
+    return;
+  }
+
+  GdkRectangle workarea{};
+  gdk_monitor_get_workarea(monitor, &workarea);
+  gint width = 0;
+  gint height = 0;
+  gtk_window_get_size(window, &width, &height);
+  const gint x = workarea.x + std::max(0, (workarea.width - width) / 2);
+  const gint y = workarea.y + std::max(0, (workarea.height - height) / 2);
+  gtk_window_move(window, x, y);
+}
+
+void Window::open_devtools() {
+  if (impl_->webview == nullptr) {
+    return;
+  }
+  if (WebKitSettings* settings =
+          webkit_web_view_get_settings(WEBKIT_WEB_VIEW(impl_->webview))) {
+    webkit_settings_set_enable_developer_extras(settings, TRUE);
+  }
+  if (WebKitWebInspector* inspector =
+          webkit_web_view_get_inspector(WEBKIT_WEB_VIEW(impl_->webview))) {
+    webkit_web_inspector_show(inspector);
+  }
 }
 
 void Window::set_assets(AssetBundle bundle) { *impl_->assets = std::move(bundle); }

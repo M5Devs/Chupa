@@ -146,7 +146,14 @@ std::unique_ptr<ChildProcess> ChildProcess::spawn(
     return nullptr;
   }
 
-  std::string command_line = build_windows_command_line(argv);
+  std::string command_line;
+  if (argv.size() == 3 && argv[0] == "cmd.exe" && argv[1] == "/C") {
+    // cmd.exe parses its /C payload itself; escaping it as a normal argv
+    // would turn embedded quotes into literal backslash-quote sequences.
+    command_line = "cmd.exe /S /C \"" + argv[2] + "\"";
+  } else {
+    command_line = build_windows_command_line(argv);
+  }
   STARTUPINFOA startup{};
   startup.cb = static_cast<DWORD>(sizeof(startup));
 

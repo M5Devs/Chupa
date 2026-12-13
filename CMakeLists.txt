@@ -47,6 +47,7 @@ set(CHUPA_TEST_ENV
   "WEBKIT_DISABLE_COMPOSITING_MODE=1;WEBKIT_DISABLE_DMABUF_RENDERER=1;WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1;LIBGL_ALWAYS_SOFTWARE=1;GDK_BACKEND=x11;NO_AT_BRIDGE=1")
 
 add_library(chupa_core STATIC
+  src/assets.cpp
   src/ipc/router.cpp
   src/platform/linux/webview_linux.cpp)
 add_library(chupa::core ALIAS chupa_core)
@@ -59,6 +60,12 @@ target_link_libraries(chupa_core PUBLIC
   PkgConfig::WEBKIT2GTK
   nlohmann_json::nlohmann_json)
 target_compile_options(chupa_core PRIVATE ${CHUPA_WARNING_FLAGS})
+
+add_executable(chupa_packer tools/chupa_packer.cpp)
+target_compile_features(chupa_packer PRIVATE cxx_std_20)
+target_compile_options(chupa_packer PRIVATE ${CHUPA_WARNING_FLAGS})
+
+include(cmake/ChupaAssets.cmake)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -81,7 +88,14 @@ if(BUILD_TESTING)
   target_compile_options(chupa_ipc_test PRIVATE ${CHUPA_WARNING_FLAGS})
   add_test(NAME chupa_ipc_test COMMAND chupa_ipc_test)
 
-  set_tests_properties(chupa_smoke_test chupa_ipc_test PROPERTIES
+  add_executable(chupa_assets_test tests/assets_test.cpp)
+  target_compile_features(chupa_assets_test PRIVATE cxx_std_20)
+  target_link_libraries(chupa_assets_test PRIVATE chupa::core)
+  target_compile_options(chupa_assets_test PRIVATE ${CHUPA_WARNING_FLAGS})
+  chupa_embed_assets(TARGET chupa_assets_test DIR tests/fixtures/web NAMESPACE test_assets)
+  add_test(NAME chupa_assets_test COMMAND chupa_assets_test)
+
+  set_tests_properties(chupa_smoke_test chupa_ipc_test chupa_assets_test PROPERTIES
     TIMEOUT 60
     ENVIRONMENT "${CHUPA_TEST_ENV}")
 endif()

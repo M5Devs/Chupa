@@ -1,13 +1,17 @@
 #pragma once
 
+#include <chupa/assets.hpp>
 #include <chupa/ipc.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace chupa {
 
@@ -31,6 +35,22 @@ class Window {
   void navigate(std::string_view url);
   void eval_js(std::string_view script);
   void on_message(std::function<void(std::string_view)> cb);
+
+  // Replaces the in-memory chupa:// asset bundle.
+  void set_assets(AssetBundle bundle);
+
+  // Adds or replaces a text asset. The bundle takes ownership of the bytes.
+  void register_asset(std::string path, std::string text,
+                      std::string_view mime_type = {});
+
+  // Adds or replaces a non-owning binary asset. The caller must keep the bytes
+  // alive for as long as the window serves chupa:// requests.
+  void register_asset(std::string path, std::span<const std::uint8_t> data,
+                      std::string_view mime_type = {});
+
+  // Adds or replaces a binary asset. The bundle takes ownership of the bytes.
+  void register_asset(std::string path, std::vector<std::uint8_t> data,
+                      std::string_view mime_type = {});
 
   // Registers a typed IPC command. Argument and return types are deduced from
   // the callable; JSON values are decoded positionally from the invoke args.
@@ -78,6 +98,23 @@ class App {
   App& operator=(App&&) = delete;
 
   Window& window();
+
+  void set_assets(AssetBundle bundle) { window().set_assets(std::move(bundle)); }
+
+  void register_asset(std::string path, std::string text,
+                      std::string_view mime_type = {}) {
+    window().register_asset(std::move(path), std::move(text), mime_type);
+  }
+
+  void register_asset(std::string path, std::span<const std::uint8_t> data,
+                      std::string_view mime_type = {}) {
+    window().register_asset(std::move(path), data, mime_type);
+  }
+
+  void register_asset(std::string path, std::vector<std::uint8_t> data,
+                      std::string_view mime_type = {}) {
+    window().register_asset(std::move(path), std::move(data), mime_type);
+  }
 
   template <typename Callable>
   void bind(std::string name, Callable&& callable) {

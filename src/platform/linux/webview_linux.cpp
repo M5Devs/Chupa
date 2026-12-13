@@ -1,9 +1,13 @@
 #include <chupa/app.hpp>
+#include <chupa/assets.hpp>
 
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 
 #include <atomic>
+#include <cstdint>
+#include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -49,6 +53,70 @@ void on_evaluate_javascript_finished(GObject* source, GAsyncResult* result, gpoi
 }
 #endif
 
+struct ChupaSchemeHandler {
+  std::shared_ptr<AssetBundle> assets;
+};
+
+void finish_not_found(WebKitURISchemeRequest* request) {
+  GError* error = g_error_new_literal(WEBKIT_NETWORK_ERROR,
+                                      WEBKIT_NETWORK_ERROR_FILE_DOES_NOT_EXIST,
+                                      "Chupa asset not found");
+  webkit_uri_scheme_request_finish_error(request, error);
+  g_error_free(error);
+}
+
+void on_chupa_scheme_request(WebKitURISchemeRequest* request, gpointer user_data) {
+  auto* handler = static_cast<ChupaSchemeHandler*>(user_data);
+  if (handler == nullptr || !handler->assets) {
+    finish_not_found(request);
+    return;
+  }
+
+  const gchar* request_path = webkit_uri_scheme_request_get_path(request);
+  if (request_path == nullptr) {
+    finish_not_found(request);
+    return;
+  }
+
+  const Asset* asset = handler->assets->find(std::string_view(request_path));
+  if (asset == nullptr) {
+    finish_not_found(request);
+    return;
+  }
+
+  GInputStream* stream = nullptr;
+  if (asset->data.empty()) {
+    stream = g_memory_input_stream_new();
+  } else {
+    // The stream owns a copy so WebKit can consume it independently of the
+    // bundle's lifetime, even if set_assets() replaces the registry later.
+    const gsize size = static_cast<gsize>(asset->data.size());
+    gpointer data = g_malloc(size);
+    std::memcpy(data, asset->data.data(), size);
+    stream = g_memory_input_stream_new_from_data(data, static_cast<gssize>(size), g_free);
+    if (stream == nullptr) {
+      g_free(data);
+      finish_not_found(request);
+      return;
+    }
+  }
+  if (stream == nullptr) {
+    finish_not_found(request);
+    return;
+  }
+
+  const std::string mime_type =
+      asset->mime_type.empty() ? std::string("application/octet-stream")
+                               : std::string(asset->mime_type);
+  webkit_uri_scheme_request_finish(request, stream,
+                                   static_cast<gint64>(asset->data.size()), mime_type.c_str());
+  g_object_unref(stream);
+}
+
+void destroy_chupa_scheme_handler(gpointer data) {
+  delete static_cast<ChupaSchemeHandler*>(data);
+}
+
 }  // namespace
 
 struct Window::Impl {
@@ -56,6 +124,7 @@ struct Window::Impl {
   GtkWidget* window = nullptr;
   GtkWidget* webview = nullptr;
   WebKitUserContentManager* content_manager = nullptr;
+  std::shared_ptr<AssetBundle> assets = std::make_shared<AssetBundle>();
   IpcRouter ipc;
   std::atomic<GMainLoop*> loop{nullptr};
   std::function<void(std::string_view)> message_callback;
@@ -143,7 +212,33 @@ Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
   gtk_window_set_default_size(GTK_WINDOW(impl_->window), impl_->config.width,
                               impl_->config.height);
 
-  impl_->webview = webkit_web_view_new();
+  auto scheme_handler = std::make_unique<ChupaSchemeHandler>();
+  scheme_handler->assets = impl_->assets;
+
+  WebKitWebContext* context = webkit_web_context_new();
+  if (context == nullptr) {
+    gtk_widget_destroy(impl_->window);
+    impl_->window = nullptr;
+    throw std::runtime_error("chupa: failed to create a WebKit web context");
+  }
+
+  if (WebKitSecurityManager* security = webkit_web_context_get_security_manager(context)) {
+    webkit_security_manager_register_uri_scheme_as_secure(security, "chupa");
+    webkit_security_manager_register_uri_scheme_as_cors_enabled(security, "chupa");
+  }
+
+  webkit_web_context_register_uri_scheme(context, "chupa", on_chupa_scheme_request,
+                                         scheme_handler.release(),
+                                         destroy_chupa_scheme_handler);
+
+  impl_->webview = webkit_web_view_new_with_context(context);
+  g_object_unref(context);
+  if (impl_->webview == nullptr) {
+    gtk_widget_destroy(impl_->window);
+    impl_->window = nullptr;
+    throw std::runtime_error("chupa: failed to create the WebKit web view");
+  }
+
   impl_->content_manager =
       webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(impl_->webview));
 
@@ -233,6 +328,23 @@ void Window::eval_js(std::string_view script) {
 
 void Window::on_message(std::function<void(std::string_view)> cb) {
   impl_->message_callback = std::move(cb);
+}
+
+void Window::set_assets(AssetBundle bundle) { *impl_->assets = std::move(bundle); }
+
+void Window::register_asset(std::string path, std::string text,
+                            std::string_view mime_type) {
+  impl_->assets->add_text(std::move(path), std::move(text), mime_type);
+}
+
+void Window::register_asset(std::string path, std::span<const std::uint8_t> data,
+                            std::string_view mime_type) {
+  impl_->assets->add(std::move(path), data, mime_type);
+}
+
+void Window::register_asset(std::string path, std::vector<std::uint8_t> data,
+                            std::string_view mime_type) {
+  impl_->assets->add_bytes(std::move(path), std::move(data), mime_type);
 }
 
 void Window::show() {

@@ -1,0 +1,296 @@
+#include <chupa/app.hpp>
+
+#include <gtk/gtk.h>
+#include <webkit2/webkit2.h>
+
+#include <atomic>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace chupa {
+namespace {
+
+bool ensure_gtk_initialized() {
+  static const bool ok = [] {
+    int argc = 0;
+    char** argv = nullptr;
+    return gtk_init_check(&argc, &argv) != FALSE;
+  }();
+  return ok;
+}
+
+std::string to_string(std::string_view value) { return std::string(value); }
+
+constexpr char kChupaShim[] = R"JS((function () {
+  if (window.chupa && window.chupa.postMessage) {
+    return;
+  }
+  window.chupa = {
+    postMessage: function (message) {
+      if (window.webkit && window.webkit.messageHandlers &&
+          window.webkit.messageHandlers.chupa) {
+        window.webkit.messageHandlers.chupa.postMessage(String(message));
+      }
+    }
+  };
+})();)JS";
+
+#if defined(WEBKIT_CHECK_VERSION) && WEBKIT_CHECK_VERSION(2, 40, 0)
+void on_evaluate_javascript_finished(GObject* source, GAsyncResult* result, gpointer) {
+  GError* error = nullptr;
+  JSCValue* value =
+      webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source), result, &error);
+  if (value != nullptr) {
+    g_object_unref(value);
+  }
+  if (error != nullptr) {
+    g_error_free(error);
+  }
+}
+#else
+void on_evaluate_javascript_finished(GObject* source, GAsyncResult* result, gpointer) {
+  GError* error = nullptr;
+  WebKitJavascriptResult* value =
+      webkit_web_view_run_javascript_finish(WEBKIT_WEB_VIEW(source), result, &error);
+  if (value != nullptr) {
+    webkit_javascript_result_unref(value);
+  }
+  if (error != nullptr) {
+    g_error_free(error);
+  }
+}
+#endif
+
+}  // namespace
+
+struct Window::Impl {
+  AppConfig config;
+  GtkWidget* window = nullptr;
+  GtkWidget* webview = nullptr;
+  WebKitUserContentManager* content_manager = nullptr;
+  std::atomic<GMainLoop*> loop{nullptr};
+  std::function<void(std::string_view)> message_callback;
+  std::atomic<bool> running{false};
+  std::atomic<bool> quit_requested{false};
+  gulong destroy_handler = 0;
+  gulong webview_destroy_handler = 0;
+  gulong message_handler = 0;
+
+  void request_quit() {
+    quit_requested.store(true, std::memory_order_release);
+    if (GMainLoop* active_loop = loop.load(std::memory_order_acquire)) {
+      g_main_loop_quit(active_loop);
+    }
+  }
+
+  static void on_window_destroy(GtkWidget*, gpointer user_data) {
+    auto* self = static_cast<Impl*>(user_data);
+    self->window = nullptr;
+    self->webview = nullptr;
+    self->content_manager = nullptr;
+    self->request_quit();
+  }
+
+  static void on_webview_destroy(GtkWidget*, gpointer user_data) {
+    auto* self = static_cast<Impl*>(user_data);
+    self->webview = nullptr;
+    self->content_manager = nullptr;
+  }
+
+  static void on_script_message(WebKitUserContentManager* manager,
+                                WebKitJavascriptResult* result, gpointer user_data) {
+    auto* self = static_cast<Impl*>(user_data);
+    // Keep the manager alive for the whole emission: the callback may close
+    // the window, which destroys the web view that owns this manager.
+    g_object_ref(manager);
+
+    JSCValue* value = webkit_javascript_result_get_js_value(result);
+    gchar* text = value != nullptr ? jsc_value_to_string(value) : nullptr;
+    std::string message = text != nullptr ? std::string(text) : std::string();
+    g_free(text);
+
+    // Copy before invoking: the callback is allowed to call close()/quit(),
+    // which may mutate or release state owned by this Impl.
+    auto callback = self->message_callback;
+    if (callback) {
+      callback(std::string_view(message));
+    }
+
+    g_object_unref(manager);
+  }
+
+  void disconnect_signals() {
+    if (window != nullptr && destroy_handler != 0) {
+      g_signal_handler_disconnect(window, destroy_handler);
+      destroy_handler = 0;
+    }
+    if (webview != nullptr && webview_destroy_handler != 0) {
+      g_signal_handler_disconnect(webview, webview_destroy_handler);
+      webview_destroy_handler = 0;
+    }
+    if (content_manager != nullptr && message_handler != 0) {
+      g_signal_handler_disconnect(content_manager, message_handler);
+      message_handler = 0;
+    }
+  }
+};
+
+Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
+  impl_->config = std::move(config);
+
+  if (!ensure_gtk_initialized()) {
+    throw std::runtime_error(
+        "chupa: failed to initialize GTK; is a display available? (try xvfb-run)");
+  }
+
+  impl_->window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+  gtk_window_set_title(GTK_WINDOW(impl_->window), impl_->config.title.c_str());
+  gtk_window_set_default_size(GTK_WINDOW(impl_->window), impl_->config.width,
+                              impl_->config.height);
+
+  impl_->webview = webkit_web_view_new();
+  impl_->content_manager =
+      webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(impl_->webview));
+
+  if (!webkit_user_content_manager_register_script_message_handler(impl_->content_manager,
+                                                                    "chupa")) {
+    impl_->disconnect_signals();
+    gtk_widget_destroy(impl_->webview);
+    gtk_widget_destroy(impl_->window);
+    impl_->webview = nullptr;
+    impl_->window = nullptr;
+    impl_->content_manager = nullptr;
+    throw std::runtime_error("chupa: failed to register the 'chupa' script message handler");
+  }
+
+  WebKitUserScript* shim = webkit_user_script_new(
+      kChupaShim, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+      WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
+  webkit_user_content_manager_add_script(impl_->content_manager, shim);
+  webkit_user_script_unref(shim);
+
+  impl_->message_handler = g_signal_connect(
+      impl_->content_manager, "script-message-received::chupa",
+      G_CALLBACK(Impl::on_script_message), impl_.get());
+  impl_->webview_destroy_handler = g_signal_connect(
+      impl_->webview, "destroy", G_CALLBACK(Impl::on_webview_destroy), impl_.get());
+  impl_->destroy_handler = g_signal_connect(
+      impl_->window, "destroy", G_CALLBACK(Impl::on_window_destroy), impl_.get());
+
+  gtk_container_add(GTK_CONTAINER(impl_->window), impl_->webview);
+}
+
+Window::~Window() {
+  if (!impl_) {
+    return;
+  }
+
+  impl_->quit_requested.store(true, std::memory_order_release);
+  if (GMainLoop* active_loop = impl_->loop.exchange(nullptr, std::memory_order_acq_rel)) {
+    g_main_loop_quit(active_loop);
+    g_main_loop_unref(active_loop);
+  }
+
+  impl_->disconnect_signals();
+
+  if (impl_->webview != nullptr) {
+    gtk_widget_destroy(impl_->webview);
+    impl_->webview = nullptr;
+    impl_->content_manager = nullptr;
+  }
+  if (impl_->window != nullptr) {
+    gtk_widget_destroy(impl_->window);
+    impl_->window = nullptr;
+  }
+}
+
+void Window::set_html(std::string_view html) {
+  if (impl_->webview == nullptr) {
+    return;
+  }
+  const std::string owned = to_string(html);
+  webkit_web_view_load_html(WEBKIT_WEB_VIEW(impl_->webview), owned.c_str(), nullptr);
+}
+
+void Window::navigate(std::string_view url) {
+  if (impl_->webview == nullptr) {
+    return;
+  }
+  const std::string owned = to_string(url);
+  webkit_web_view_load_uri(WEBKIT_WEB_VIEW(impl_->webview), owned.c_str());
+}
+
+void Window::eval_js(std::string_view script) {
+  if (impl_->webview == nullptr) {
+    return;
+  }
+  const std::string owned = to_string(script);
+#if defined(WEBKIT_CHECK_VERSION) && WEBKIT_CHECK_VERSION(2, 40, 0)
+  webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(impl_->webview), owned.c_str(), -1,
+                                      nullptr, nullptr, nullptr,
+                                      on_evaluate_javascript_finished, nullptr);
+#else
+  webkit_web_view_run_javascript(WEBKIT_WEB_VIEW(impl_->webview), owned.c_str(), nullptr,
+                                 on_evaluate_javascript_finished, nullptr);
+#endif
+}
+
+void Window::on_message(std::function<void(std::string_view)> cb) {
+  impl_->message_callback = std::move(cb);
+}
+
+void Window::show() {
+  if (impl_->window != nullptr) {
+    gtk_widget_show_all(impl_->window);
+  }
+}
+
+void Window::close() {
+  if (impl_->window != nullptr) {
+    gtk_widget_destroy(impl_->window);
+  }
+  impl_->request_quit();
+}
+
+void Window::run() {
+  if (impl_->quit_requested.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  GMainLoop* active_loop = impl_->loop.load(std::memory_order_acquire);
+  if (active_loop == nullptr) {
+    active_loop = g_main_loop_new(nullptr, FALSE);
+    if (active_loop == nullptr) {
+      return;
+    }
+    impl_->loop.store(active_loop, std::memory_order_release);
+  }
+
+  impl_->running.store(true, std::memory_order_release);
+  if (!impl_->quit_requested.load(std::memory_order_acquire)) {
+    g_main_loop_run(active_loop);
+  }
+  impl_->running.store(false, std::memory_order_release);
+}
+
+void Window::quit() { impl_->request_quit(); }
+
+struct App::Impl {
+  std::unique_ptr<Window> window;
+};
+
+App::App(AppConfig config) : impl_(std::make_unique<Impl>()) {
+  impl_->window = std::make_unique<Window>(std::move(config));
+}
+
+App::~App() = default;
+
+Window& App::window() { return *impl_->window; }
+
+void App::run() { impl_->window->run(); }
+
+void App::quit() { impl_->window->quit(); }
+
+}  // namespace chupa

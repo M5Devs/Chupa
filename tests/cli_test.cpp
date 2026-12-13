@@ -151,6 +151,8 @@ void test_help_and_version(const fs::path& cli, const fs::path& temp) {
   require(help.find("init") != std::string::npos, "--help has no init command");
   require(help.find("svelte-ts") != std::string::npos,
           "--help has no svelte-ts template");
+  require(help.find("android") != std::string::npos,
+          "--help has no android command");
 
   const std::string version = run_cli_capture(cli, {"--version"}, temp, code);
   require(code == 0, "--version exited with a non-zero code");
@@ -216,6 +218,71 @@ void test_template(const fs::path& cli, const fs::path& temp,
     require_contains(project / "frontend" / "src" / "chupa.d.ts", "emit");
     require_contains(project / "frontend" / "src" / "chupa.d.ts", "postMessage");
   }
+}
+
+void test_android_init(const fs::path& cli, const fs::path& temp) {
+  const fs::path project = temp / "android_app";
+  require(run_cli(cli, {"init", "android_app", "--template", "vanilla"}, temp) == 0,
+          "chupa init failed before android init");
+  require(run_cli(cli, {"android", "init", "--dir", project.string()}, temp) == 0,
+          "chupa android init failed");
+
+  const fs::path android = project / "android";
+  require_file(android / "settings.gradle.kts");
+  require_file(android / "build.gradle.kts");
+  require_file(android / "gradle.properties");
+  require_file(android / "app" / "build.gradle.kts");
+  require_file(android / "app" / "src" / "main" / "AndroidManifest.xml");
+  require_file(android / "app" / "src" / "main" / "java" / "dev" / "chupa" /
+               "ChupaActivity.java");
+  require_file(android / "app" / "src" / "main" / "cpp" / "chupa_assets.cpp");
+  require_file(android / "app" / "src" / "main" / "cpp" / "chupa_assets.hpp");
+
+  require_contains(android / "app" / "build.gradle.kts", "externalNativeBuild");
+  require_contains(android / "app" / "build.gradle.kts", "cmake");
+  require_contains(android / "app" / "build.gradle.kts", "arm64-v8a");
+  require_contains(android / "app" / "build.gradle.kts",
+                   "path = file(\"../../CMakeLists.txt\")");
+  require_contains(android / "app" / "src" / "main" / "AndroidManifest.xml",
+                   "dev.chupa.ChupaActivity");
+  require_contains(android / "app" / "src" / "main" / "AndroidManifest.xml",
+                   "android.intent.category.LAUNCHER");
+  require_contains(android / "app" / "src" / "main" / "java" / "dev" / "chupa" /
+                       "ChupaActivity.java",
+                   "@JavascriptInterface");
+  require_contains(android / "app" / "src" / "main" / "java" / "dev" / "chupa" /
+                       "ChupaActivity.java",
+                   "shouldInterceptRequest");
+  require_contains(android / "app" / "src" / "main" / "java" / "dev" / "chupa" /
+                       "ChupaActivity.java",
+                   "nativeResolveAsset");
+  require_contains(android / "app" / "src" / "main" / "java" / "dev" / "chupa" /
+                       "ChupaActivity.java",
+                   "nativeInit");
+  require_contains(android / "app" / "src" / "main" / "java" / "dev" / "chupa" /
+                       "ChupaActivity.java",
+                   "nativeOnMessage");
+  require_contains(android / "app" / "src" / "main" / "java" / "dev" / "chupa" /
+                       "ChupaActivity.java",
+                   "nativeDestroy");
+  require_contains(android / "app" / "src" / "main" / "java" / "dev" / "chupa" /
+                       "ChupaActivity.java",
+                   "evaluateJavascript");
+  require_contains(android / "app" / "src" / "main" / "java" / "dev" / "chupa" /
+                       "ChupaActivity.java",
+                   "runOnUiThread");
+  require_contains(android / "app" / "src" / "main" / "java" / "dev" / "chupa" /
+                       "ChupaActivity.java",
+                   "setWebContentsDebuggingEnabled");
+  require_contains(android / "app" / "src" / "main" / "cpp" / "chupa_assets.cpp",
+                   "chupa::AssetBundle make_assets()");
+
+  const fs::path flag_project = temp / "android_flag_app";
+  require(run_cli(cli, {"init", "android_flag_app", "--android"}, temp) == 0,
+          "chupa init --android failed");
+  require_file(flag_project / "android" / "settings.gradle.kts");
+  require_file(flag_project / "android" / "app" / "src" / "main" / "cpp" /
+               "chupa_assets.cpp");
 }
 
 fs::path find_executable(const fs::path& build_dir, std::string_view name) {
@@ -297,6 +364,7 @@ int main(int argc, char** argv) {
     test_template(cli, temp.path(), "vanilla_app", "vanilla");
     test_template(cli, temp.path(), "svelte_app", "svelte-ts");
     test_template(cli, temp.path(), "astro_app", "astro");
+    test_android_init(cli, temp.path());
     test_generated_vanilla(cli, repo_root, temp.path());
   } catch (const std::exception& exception) {
     std::cerr << "FAIL: " << exception.what() << "\n";

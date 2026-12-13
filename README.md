@@ -18,11 +18,12 @@
 Chupa is a lightweight C++20 desktop framework in the spirit of Tauri, but
 native C++20 with a small, stable public API and platform backends hidden
 behind a Pimpl. It ships a GTK3 + WebKitGTK backend on Linux, Win32 + WebView2
-on Windows, and Cocoa + WKWebView on macOS.
+on Windows, Cocoa + WKWebView on macOS, and an Android NDK JNI WebView backend.
 
-Milestone 5 adds the pure-C++20 `chupa` CLI, ready-to-build `vanilla`,
+Milestone 5 added the pure-C++20 `chupa` CLI, ready-to-build `vanilla`,
 `svelte-ts`, and `astro` project templates, TypeScript `chupa.d.ts` bindings,
-and the lollipop logo above.
+and the lollipop logo above. Milestone 6 adds the Android NDK backend, a
+minimal Java Activity host, `chupa android init` scaffolding, and Android CI.
 
 Dual-licensed under [Apache-2.0](LICENSE-APACHE) OR [MIT](LICENSE-MIT).
 
@@ -263,9 +264,48 @@ window.chupa.postMessage("raw message for on_message()");
   `src/App.svelte`, `src/main.ts`, and a complete `src/chupa.d.ts`.
 - `astro` ships Astro + TypeScript configuration,
   `src/pages/index.astro`, and the same `src/chupa.d.ts`.
-- `tests/cli_test.cpp` checks `--help`, `--version`, all three templates, and
-  configures, builds, and runs a generated vanilla app against
-  `-DCHUPA_SOURCE_DIR=<repo_root>`.
+- `tests/cli_test.cpp` checks `--help`, `--version`, all three templates,
+  `chupa android init` output, and configures, builds, and runs a generated
+  vanilla app against `-DCHUPA_SOURCE_DIR=<repo_root>`.
+
+### Android NDK (M6)
+
+- `src/platform/android/webview_android.cpp` implements the Android backend
+  with JNI and `android/log.h`. The public `include/chupa/app.hpp` remains
+  completely free of `<jni.h>` and NDK headers; `chupa_header_self_contained`
+  still compiles it in isolation.
+- Android builds link `log` and `android`, target API 24+, and use
+  `arm64-v8a` by default. CMake skips the host-only `chupa` CLI,
+  `chupa_packer`, and desktop tests when `CMAKE_CROSSCOMPILING` is true, so
+  `-DCHUPA_WERROR=ON` works out of the box with the NDK toolchain.
+- `android/java/dev/chupa/ChupaActivity.java` is the minimal host Activity. It
+  creates the `WebView`, installs the `__chupaAndroid` `@JavascriptInterface`,
+  calls `nativeInit`, and forwards `chupa://` requests to
+  `nativeResolveAsset(url)`. The native side returns `{MIME type, byte[]}` and
+  Java builds a `WebResourceResponse` with the exact MIME type, or a 404.
+- The JS shim routes `window.chupa.postMessage(...)` to
+  `__chupaAndroid.postMessage(...)`, then into `IpcRouter`. `eval_js` is
+  marshalled through `Activity.runOnUiThread` and
+  `WebView.evaluateJavascript`. `open_devtools` maps to
+  `WebView.setWebContentsDebuggingEnabled`, `set_title` maps to
+  `Activity.setTitle`, and desktop-only resize/frameless methods are clean
+  no-ops.
+- The JNI bridge attaches/detaches worker threads, holds global references to
+  the Activity and WebView, copies message callbacks before invoking them, and
+  releases global references in `nativeDestroy` and the native state
+  destructor. The generated app entry is exported as `chupa_android_main` and
+  started from `nativeInit`.
+- `chupa android init [--dir <path>]` adds an `android/` Gradle project to an
+  existing app: `settings.gradle.kts`, root `build.gradle.kts`,
+  `app/build.gradle.kts` with `externalNativeBuild { cmake { ... } }`,
+  `AndroidManifest.xml`, `ChupaActivity.java`, and pre-generated
+  `chupa_assets.cpp`/`.hpp`. The Gradle CMake path points at the app's root
+  `CMakeLists.txt`; the shared library is `libchupa_app.so`.
+- `chupa init <name> --android` creates the app and the Android host in one
+  step. Pre-generated assets avoid needing a host `chupa_packer` during the
+  NDK build. For custom asset pipelines, `chupa_embed_assets` accepts
+  `-DCHUPA_PACKER_EXECUTABLE=<host packer>` or explicit
+  `CPP`/`HPP` files.
 
 ## Layout
 
@@ -278,6 +318,8 @@ src/ipc/router.cpp                     IPC command/event router and JS shim
 src/platform/linux/webview_linux.cpp   GTK3 + WebKitGTK backend + chupa:// handler
 src/platform/windows/webview_windows.cpp  Win32 + WebView2 backend + chupa:// handler
 src/platform/macos/webview_macos.mm    Cocoa + WKWebView backend + chupa:// handler
+src/platform/android/webview_android.cpp  Android NDK JNI WebView backend
+android/java/dev/chupa/ChupaActivity.java Android Activity + chupa:// host
 tools/chupa_packer.cpp                 zero-dependency build-time asset packer
 tools/chupa_cli.cpp                    pure-C++20 init/dev/build CLI
 tools/process.hpp / tools/process.cpp  cross-platform process execution
@@ -287,10 +329,10 @@ tests/smoke_test.cpp                   M1 ping/pong smoke test
 tests/ipc_test.cpp                     end-to-end invoke/error/event test
 tests/assets_test.cpp                  end-to-end chupa:// + embedded assets test
 tests/window_test.cpp                  window controls and DevTools test
-tests/cli_test.cpp                     CLI help/version/templates/generated-app test
+tests/cli_test.cpp                     CLI help/version/templates/Android/generated-app test
 tests/fixtures/web/                    multi-file HTML/CSS/JS/JSON fixture
 tests/header_check.cpp                 proves the public header is standalone
-.github/workflows/ci.yml               Linux/Windows/macOS CI
+.github/workflows/ci.yml               Linux/Android/Windows/macOS CI
 CMakeLists.txt                         build + CTest
 ```
 
@@ -324,6 +366,13 @@ macOS:
 - Xcode Command Line Tools (Clang, Objective-C++/ARC)
 - Cocoa and WebKit frameworks (provided by the SDK)
 - CMake 3.20+
+
+Android:
+
+- Android NDK r27+ and CMake 3.20+
+- API 24+ and `arm64-v8a` for the default build
+- Gradle/AGP only for assembling an APK; `chupa_core` can be built directly
+  with the NDK toolchain
 
 The asset packer and `chupa` CLI use only C++20 and `nlohmann_json`. Node.js
 18+ and npm are needed only for the `svelte-ts` and `astro` templates. If
@@ -364,7 +413,34 @@ cmake --build build --parallel
 ```
 
 The macOS build enables Objective-C++ and compiles the backend with
-`-fobjc-arc`. The `chupa` CLI is built by default on all three platforms.
+`-fobjc-arc`. The `chupa` CLI is built by default on all desktop platforms.
+
+### Android
+
+```sh
+export ANDROID_NDK_HOME=/path/to/android-ndk
+cmake -S . -B build-android -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a \
+  -DANDROID_PLATFORM=android-24 \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCHUPA_WERROR=ON
+cmake --build build-android --target chupa_core --parallel
+```
+
+For a generated app with an Android host:
+
+```sh
+chupa init my-mobile-app --android
+cd my-mobile-app
+chupa android init --dir .
+cd android
+gradle :app:assembleDebug
+```
+
+`chupa android init` is also available for an existing project. The generated
+Gradle project uses the root `CMakeLists.txt` through `externalNativeBuild`
+and packages the pre-generated assets without needing a host packer.
 
 ### CI
 
@@ -377,6 +453,8 @@ The macOS build enables Objective-C++ and compiles the backend with
   NuGet download; runs the header and CLI tests.
 - macOS: full Clang/ARC build with `-DCHUPA_WERROR=ON`; runs the header and CLI
   tests.
+- Android: configures `chupa_core` for `arm64-v8a`, API 24, Release, and
+  `-DCHUPA_WERROR=ON` with the NDK toolchain, then builds the core target.
 
 ## CLI reference
 
@@ -387,12 +465,26 @@ chupa init my-app
 chupa init my-svelte-app --template svelte-ts
 chupa init my-astro-app --template astro
 chupa init my-live-app --dev-url http://localhost:5173
+chupa init my-mobile-app --android
 ```
 
 `init` creates a new directory and refuses to overwrite a non-empty one. The
 default template is `vanilla`. `--dev-url` is optional and becomes the
 generated app's initial dev URL (with DevTools enabled); `chupa dev` can also
-pass a runtime `--dev-url` without regenerating the project.
+pass a runtime `--dev-url` without regenerating the project. `--android` also
+scaffolds the `android/` Gradle host.
+
+### `chupa android init`
+
+```sh
+chupa android init
+chupa android init --dir path/to/app
+```
+
+Adds or refreshes the `android/` Gradle host for an existing project. It reads
+`chupa.json` when present, writes the Activity, manifest, Gradle files, and
+pre-generated assets, and leaves the app's root `CMakeLists.txt` and
+`src/main.cpp` as the build entry points.
 
 ### `chupa dev`
 

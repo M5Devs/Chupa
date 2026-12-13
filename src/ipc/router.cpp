@@ -20,6 +20,9 @@ constexpr char kShim[] = R"JS((function () {
       } else if (window.chrome && window.chrome.webview &&
                  typeof window.chrome.webview.postMessage === "function") {
         window.chrome.webview.postMessage(text);
+      } else if (window.__chupaAndroid &&
+                 typeof window.__chupaAndroid.postMessage === "function") {
+        window.__chupaAndroid.postMessage(text);
       }
     };
   }

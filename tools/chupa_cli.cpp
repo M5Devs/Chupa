@@ -25,6 +25,7 @@ struct InitOptions {
   std::string name;
   std::string template_name = "vanilla";
   std::string dev_url;
+  bool android = false;
 };
 
 struct ProjectConfig {
@@ -42,7 +43,8 @@ void print_usage(std::ostream& out) {
   out << "Chupa CLI " << kVersion << "\n\n"
       << "Usage:\n"
       << "  chupa init <project_name> [--template vanilla|svelte-ts|astro]\n"
-      << "                            [--dev-url <url>]\n"
+      << "                            [--dev-url <url>] [--android]\n"
+      << "  chupa android init [--dir <path>]\n"
       << "  chupa dev [--dir <path>]\n"
       << "  chupa build [--dir <path>]\n"
       << "  chupa --help\n"
@@ -397,6 +399,9 @@ endif()
 
 option(CHUPA_DEV_ONLY "Build without embedded assets for a live dev server" OFF)
 set(CHUPA_SOURCE_DIR "" CACHE PATH "Path to a local Chupa checkout")
+set(CHUPA_PACKER_EXECUTABLE "" CACHE FILEPATH "Host chupa_packer for cross builds")
+set(CHUPA_ASSETS_CPP "" CACHE FILEPATH "Pre-generated chupa_assets.cpp")
+set(CHUPA_ASSETS_HPP "" CACHE FILEPATH "Pre-generated chupa_assets.hpp")
 
 # The generated app does not need the framework's own tests.
 set(BUILD_TESTING OFF CACHE BOOL "Disable dependency tests" FORCE)
@@ -420,17 +425,32 @@ endif()
 
 include("${CHUPA_DEP_SOURCE_DIR}/cmake/ChupaAssets.cmake")
 
-add_executable(@@TARGET@@ src/main.cpp)
+if(ANDROID)
+  # Gradle loads libchupa_app.so through System.loadLibrary("chupa_app").
+  add_library(@@TARGET@@ SHARED src/main.cpp)
+  set_target_properties(@@TARGET@@ PROPERTIES OUTPUT_NAME "chupa_app")
+else()
+  add_executable(@@TARGET@@ src/main.cpp)
+endif()
 target_link_libraries(@@TARGET@@ PRIVATE chupa::core)
 
 if(CHUPA_DEV_ONLY)
   target_compile_definitions(@@TARGET@@ PRIVATE CHUPA_DEV_ONLY=1)
 else()
-  chupa_embed_assets(
-    TARGET @@TARGET@@
-    DIR "${CMAKE_CURRENT_SOURCE_DIR}/@@DIST_DIR@@"
-    NAMESPACE app_assets
-  )
+  if(ANDROID AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/android/app/src/main/cpp/chupa_assets.cpp")
+    chupa_embed_assets(
+      TARGET @@TARGET@@
+      CPP "${CMAKE_CURRENT_SOURCE_DIR}/android/app/src/main/cpp/chupa_assets.cpp"
+      HPP "${CMAKE_CURRENT_SOURCE_DIR}/android/app/src/main/cpp/chupa_assets.hpp"
+      NAMESPACE app_assets
+    )
+  else()
+    chupa_embed_assets(
+      TARGET @@TARGET@@
+      DIR "${CMAKE_CURRENT_SOURCE_DIR}/@@DIST_DIR@@"
+      NAMESPACE app_assets
+    )
+  endif()
 endif()
 )CHUPA";
 
@@ -449,9 +469,7 @@ namespace {
 
 constexpr const char* kDefaultDevUrl = @@DEFAULT_DEV_URL@@;
 
-}  // namespace
-
-int main(int argc, char** argv) {
+int run_app(int argc, char** argv) {
   std::string dev_url = kDefaultDevUrl;
   bool smoke_test = false;
 
@@ -507,6 +525,17 @@ int main(int argc, char** argv) {
   }
   return 0;
 }
+
+}  // namespace
+
+#if defined(__ANDROID__)
+extern "C" __attribute__((visibility("default")))
+int chupa_android_main(int argc, char** argv) {
+  return run_app(argc, argv);
+}
+#else
+int main(int argc, char** argv) { return run_app(argc, argv); }
+#endif
 )CHUPA";
 
 constexpr char kGitignore[] = R"CHUPA(build/
@@ -515,6 +544,347 @@ frontend/node_modules/
 frontend/dist/
 frontend/.svelte-kit/
 frontend/.astro/
+android/.gradle/
+android/.cxx/
+android/app/build/
+android/local.properties
+)CHUPA";
+
+constexpr char kAndroidSettingsGradle[] = R"CHUPA(import org.gradle.api.initialization.resolve.RepositoriesMode
+
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "@@PROJECT@@"
+include(":app")
+)CHUPA";
+
+constexpr char kAndroidBuildGradle[] = R"CHUPA(plugins {
+    id("com.android.application") version "8.7.3" apply false
+}
+)CHUPA";
+
+constexpr char kAndroidAppGradle[] = R"CHUPA(plugins {
+    id("com.android.application")
+}
+
+android {
+    namespace = "dev.chupa"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "@@APP_ID@@"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments += listOf(
+                    "-DANDROID_PLATFORM=android-24",
+                    "-DCHUPA_WERROR=ON"
+                )
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("../../CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+)CHUPA";
+
+constexpr char kAndroidGradleProperties[] = R"CHUPA(org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+android.nonTransitiveRClass=true
+)CHUPA";
+
+constexpr char kAndroidManifest[] = R"CHUPA(<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="false"
+        android:label="@@TITLE@@"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:usesCleartextTraffic="true">
+        <activity
+            android:name="dev.chupa.ChupaActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+)CHUPA";
+
+constexpr char kAndroidReadme[] = R"CHUPA(# Android host
+
+This Gradle project builds the Chupa app for Android using the project's root
+`CMakeLists.txt` through `externalNativeBuild`.
+
+```sh
+cd android
+gradle :app:assembleDebug
+```
+
+The native library is `libchupa_app.so`; `ChupaActivity` loads it and bridges
+the WebView to the Chupa runtime. The app targets `arm64-v8a` and Android API
+24+. The generated `chupa_assets.cpp` is pre-generated so the NDK build does
+not need a host `chupa_packer`.
+)CHUPA";
+
+constexpr char kAndroidActivity[] = R"CHUPA(package dev.chupa;
+
+import android.app.Activity;
+import android.content.pm.ApplicationInfo;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Bundle;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Minimal Android host for Chupa. The native side attaches this Activity and
+ * its WebView, runs the generated app entry, and serves chupa:// assets.
+ */
+public class ChupaActivity extends Activity {
+  private static final String BRIDGE_NAME = "__chupaAndroid";
+
+  static {
+    System.loadLibrary("chupa_app");
+  }
+
+  private WebView webView;
+  private String shimScript = "";
+
+  @Override
+  protected void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+
+    WebView.setWebContentsDebuggingEnabled(
+        (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
+
+    webView = new WebView(this);
+    WebSettings settings = webView.getSettings();
+    settings.setJavaScriptEnabled(true);
+    settings.setDomStorageEnabled(true);
+    settings.setAllowFileAccess(false);
+    settings.setAllowContentAccess(false);
+    webView.addJavascriptInterface(new ChupaBridge(), BRIDGE_NAME);
+    webView.setWebViewClient(new ChupaClient());
+    setContentView(webView);
+
+    nativeInit(this, webView);
+  }
+
+  @Override
+  protected void onDestroy() {
+    nativeDestroy();
+    if (webView != null) {
+      webView.removeJavascriptInterface(BRIDGE_NAME);
+      webView.destroy();
+      webView = null;
+    }
+    super.onDestroy();
+  }
+
+  @Override
+  public void onBackPressed() {
+    if (webView != null && webView.canGoBack()) {
+      webView.goBack();
+    } else {
+      super.onBackPressed();
+    }
+  }
+
+  // Called by nativeInit before the app entry navigates.
+  public void chupaSetShim(String script) {
+    shimScript = script == null ? "" : script;
+  }
+
+  public void chupaLoadHtml(String html) {
+    runOnUiThread(() -> {
+      if (webView != null) {
+        webView.loadDataWithBaseURL(
+            "chupa://app/", injectShim(html), "text/html", "UTF-8", null);
+      }
+    });
+  }
+
+  public void chupaNavigate(String url) {
+    runOnUiThread(() -> {
+      if (webView != null) {
+        webView.loadUrl(url);
+      }
+    });
+  }
+
+  public void chupaEval(String script) {
+    runOnUiThread(() -> {
+      if (webView != null) {
+        webView.evaluateJavascript(script, null);
+      }
+    });
+  }
+
+  public void chupaSetTitle(String title) {
+    runOnUiThread(() -> setTitle(title));
+  }
+
+  public void chupaOpenDevTools(boolean enabled) {
+    runOnUiThread(() -> WebView.setWebContentsDebuggingEnabled(enabled));
+  }
+
+  public void chupaShow() {
+    runOnUiThread(() -> {
+      if (webView != null) {
+        webView.onResume();
+      }
+    });
+  }
+
+  public void chupaClose() {
+    runOnUiThread(this::finish);
+  }
+
+  private String injectShim(String html) {
+    if (html == null) {
+      return "";
+    }
+    if (shimScript == null || shimScript.isEmpty()) {
+      return html;
+    }
+    String tag = "<script>" + shimScript + "</script>";
+    int head = html.indexOf("<head");
+    if (head >= 0) {
+      int end = html.indexOf('>', head);
+      if (end >= 0) {
+        return html.substring(0, end + 1) + tag + html.substring(end + 1);
+      }
+    }
+    int htmlTag = html.indexOf("<html");
+    if (htmlTag >= 0) {
+      int end = html.indexOf('>', htmlTag);
+      if (end >= 0) {
+        return html.substring(0, end + 1) + tag + html.substring(end + 1);
+      }
+    }
+    return tag + html;
+  }
+
+  private WebResourceResponse notFound() {
+    return new WebResourceResponse(
+        "text/plain",
+        "utf-8",
+        404,
+        "Not Found",
+        Collections.emptyMap(),
+        new ByteArrayInputStream(new byte[0]));
+  }
+
+  private final class ChupaClient extends WebViewClient {
+    @Override
+    public void onPageStarted(WebView view, String url, Bitmap favicon) {
+      super.onPageStarted(view, url, favicon);
+      if (shimScript != null && !shimScript.isEmpty()) {
+        view.evaluateJavascript(shimScript, null);
+      }
+    }
+
+    @Override
+    public WebResourceResponse shouldInterceptRequest(WebView view,
+                                                      WebResourceRequest request) {
+      if (request == null || request.getUrl() == null) {
+        return null;
+      }
+      Uri uri = request.getUrl();
+      if (!"chupa".equals(uri.getScheme())) {
+        return null;
+      }
+      try {
+        Object[] resolved = nativeResolveAsset(uri.toString());
+        if (resolved == null || resolved.length < 2) {
+          return notFound();
+        }
+        String mime = resolved[0] instanceof String
+            ? (String) resolved[0]
+            : "application/octet-stream";
+        byte[] data = resolved[1] instanceof byte[] ? (byte[]) resolved[1] : new byte[0];
+        if (mime.startsWith("text/html")) {
+          data = injectShim(new String(data, StandardCharsets.UTF_8))
+                     .getBytes(StandardCharsets.UTF_8);
+        }
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Access-Control-Allow-Origin", "*");
+        return new WebResourceResponse(
+            mime, "utf-8", 200, "OK", headers, new ByteArrayInputStream(data));
+      } catch (RuntimeException error) {
+        return notFound();
+      }
+    }
+  }
+
+  private final class ChupaBridge {
+    @JavascriptInterface
+    public void postMessage(String message) {
+      nativeOnMessage(message);
+    }
+  }
+
+  private native void nativeInit(Activity activity, WebView webView);
+
+  private native void nativeOnMessage(String message);
+
+  private native Object[] nativeResolveAsset(String url);
+
+  private native void nativeDestroy();
+}
 )CHUPA";
 
 constexpr char kVanillaHtml[] = R"CHUPA(<!doctype html>
@@ -1228,6 +1598,201 @@ bool write_project(const fs::path& directory, const InitOptions& options,
   return write_astro_frontend(directory, config, error);
 }
 
+bool write_android_assets(const fs::path& directory, std::string& error) {
+  struct EmbeddedFile {
+    std::string path;
+    std::vector<unsigned char> bytes;
+  };
+
+  std::vector<EmbeddedFile> files;
+  const fs::path dist = directory / "frontend" / "dist";
+  const fs::path source = fs::is_directory(dist) ? dist : directory / "frontend";
+
+  std::error_code ec;
+  if (fs::is_directory(source, ec)) {
+    for (fs::recursive_directory_iterator it(
+             source, fs::directory_options::skip_permission_denied, ec),
+         end;
+         it != end; it.increment(ec)) {
+      if (ec) {
+        break;
+      }
+      if (it->is_directory(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name == "node_modules" || name == ".git" || name == ".svelte-kit" ||
+            name == ".astro") {
+          it.disable_recursion_pending();
+        }
+        continue;
+      }
+      if (!it->is_regular_file(ec)) {
+        continue;
+      }
+      std::ifstream in(it->path(), std::ios::binary);
+      if (!in) {
+        error = "cannot read Android asset: " + it->path().string();
+        return false;
+      }
+      std::vector<unsigned char> bytes;
+      char byte = 0;
+      while (in.get(byte)) {
+        bytes.push_back(static_cast<unsigned char>(byte));
+      }
+      std::error_code relative_error;
+      const fs::path relative = fs::relative(it->path(), source, relative_error);
+      if (relative_error) {
+        error = "cannot relativize Android asset: " + it->path().string();
+        return false;
+      }
+      files.push_back({"/" + relative.generic_string(), std::move(bytes)});
+    }
+  }
+
+  bool has_index = false;
+  for (const EmbeddedFile& file : files) {
+    if (file.path == "/index.html") {
+      has_index = true;
+      break;
+    }
+  }
+  if (!has_index) {
+    const std::string fallback =
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Chupa</title>"
+        "</head><body><main><h1>Chupa</h1><p>Add frontend/index.html or run "
+        "<code>chupa build</code> before packaging Android.</p></main></body></html>";
+    files.push_back({"/index.html",
+                     std::vector<unsigned char>(fallback.begin(), fallback.end())});
+  }
+
+  std::sort(files.begin(), files.end(),
+            [](const EmbeddedFile& a, const EmbeddedFile& b) {
+              return a.path < b.path;
+            });
+
+  std::string header =
+      "#pragma once\n\n#include <chupa/assets.hpp>\n\n"
+      "namespace app_assets {\nchupa::AssetBundle make_assets();\n}\n";
+  std::string source_code =
+      "#include \"chupa_assets.hpp\"\n\n#include <cstdint>\n#include <span>\n"
+      "#include <string>\n\nnamespace {\n";
+  for (std::size_t i = 0; i < files.size(); ++i) {
+    if (files[i].bytes.empty()) {
+      continue;
+    }
+    source_code += "const std::uint8_t asset_" + std::to_string(i) + "[] = {";
+    for (std::size_t j = 0; j < files[i].bytes.size(); ++j) {
+      if (j % 12 == 0) {
+        source_code += "\n  ";
+      }
+      source_code += "0x";
+      source_code += "0123456789abcdef"[files[i].bytes[j] >> 4];
+      source_code += "0123456789abcdef"[files[i].bytes[j] & 0x0f];
+      source_code += ", ";
+    }
+    source_code += "\n};\n";
+  }
+  source_code += "}  // namespace\n\nnamespace app_assets {\n"
+                 "chupa::AssetBundle make_assets() {\n  chupa::AssetBundle bundle;\n";
+  for (std::size_t i = 0; i < files.size(); ++i) {
+    const std::string path = cpp_string_literal(files[i].path);
+    if (files[i].bytes.empty()) {
+      source_code += "  bundle.add_text(" + path + ", std::string());\n";
+    } else {
+      source_code += "  bundle.add(" + path +
+                     ", std::span<const std::uint8_t>(asset_" +
+                     std::to_string(i) + ", sizeof(asset_" + std::to_string(i) +
+                     ")));\n";
+    }
+  }
+  source_code += "  return bundle;\n}\n}  // namespace app_assets\n";
+
+  const fs::path cpp_dir = directory / "android" / "app" / "src" / "main" / "cpp";
+  return write_file(cpp_dir / "chupa_assets.hpp", header, error) &&
+         write_file(cpp_dir / "chupa_assets.cpp", source_code, error);
+}
+
+std::string android_app_id(std::string_view project_name) {
+  std::string component;
+  component.reserve(project_name.size());
+  for (const char c : project_name) {
+    const bool valid = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                       (c >= '0' && c <= '9') || c == '_';
+    component.push_back(valid ? c : '_');
+  }
+  if (component.empty()) {
+    component = "chupa_app";
+  }
+  if (component.front() >= '0' && component.front() <= '9') {
+    component.insert(component.begin(), 'a');
+  }
+  return "dev.chupa." + component;
+}
+
+bool write_android_scaffold(const fs::path& directory,
+                            std::string_view project_name,
+                            std::string_view title, std::string& error) {
+  const fs::path android = directory / "android";
+  const std::string target = sanitize_identifier(project_name);
+  const std::string app_id = android_app_id(project_name);
+
+  std::string settings = kAndroidSettingsGradle;
+  settings = render(std::move(settings), "@@PROJECT@@", target);
+  if (!write_file(android / "settings.gradle.kts", settings, error)) {
+    return false;
+  }
+  if (!write_file(android / "build.gradle.kts", kAndroidBuildGradle, error)) {
+    return false;
+  }
+  if (!write_file(android / "gradle.properties", kAndroidGradleProperties, error)) {
+    return false;
+  }
+
+  std::string app_gradle = kAndroidAppGradle;
+  app_gradle = render(std::move(app_gradle), "@@APP_ID@@", app_id);
+  if (!write_file(android / "app" / "build.gradle.kts", app_gradle, error)) {
+    return false;
+  }
+
+  std::string manifest = kAndroidManifest;
+  manifest = render(std::move(manifest), "@@TITLE@@", html_escape(title));
+  if (!write_file(android / "app" / "src" / "main" / "AndroidManifest.xml",
+                  manifest, error)) {
+    return false;
+  }
+
+  if (!write_file(android / "app" / "src" / "main" / "java" / "dev" / "chupa" /
+                      "ChupaActivity.java",
+                  kAndroidActivity, error)) {
+    return false;
+  }
+  if (!write_file(android / "README.md", kAndroidReadme, error)) {
+    return false;
+  }
+  return write_android_assets(directory, error);
+}
+
+int run_android_init(const fs::path& directory) {
+  const fs::path project = fs::absolute(directory);
+  ProjectConfig config;
+  std::string error;
+  if (fs::exists(project / "chupa.json")) {
+    if (!load_config(project, config, error)) {
+      std::cerr << "error: " << error << "\n";
+      return 1;
+    }
+  } else {
+    config.name = project.filename().string();
+    config.title = config.name.empty() ? "Chupa" : config.name;
+  }
+
+  if (!write_android_scaffold(project, config.name, config.title, error)) {
+    std::cerr << "error: " << error << "\n";
+    return 1;
+  }
+  std::cout << "Created Android host in " << project / "android" << "\n";
+  return 0;
+}
+
 int run_init(const InitOptions& options) {
   if (options.name.empty()) {
     std::cerr << "error: project name is required\n";
@@ -1264,9 +1829,20 @@ int run_init(const InitOptions& options) {
     std::cerr << "error: " << error << "\n";
     return 1;
   }
+  if (options.android) {
+    ProjectConfig config;
+    if (!load_config(directory, config, error) ||
+        !write_android_scaffold(directory, config.name, config.title, error)) {
+      std::cerr << "error: " << error << "\n";
+      return 1;
+    }
+  }
 
   std::cout << "Created " << options.template_name << " project in "
             << directory << "\n";
+  if (options.android) {
+    std::cout << "Created Android host in " << directory / "android" << "\n";
+  }
   if (options.template_name == "vanilla") {
     std::cout << "Next: cd " << options.name << " && chupa dev\n";
   } else {
@@ -1465,6 +2041,10 @@ int run_init_command(const std::vector<std::string>& args) {
       }
       continue;
     }
+    if (argument == "--android") {
+      options.android = true;
+      continue;
+    }
     if (!argument.empty() && argument.front() == '-') {
       std::cerr << "error: unknown option '" << argument << "'\n";
       return 1;
@@ -1511,6 +2091,38 @@ int run_dir_command(const std::vector<std::string>& args, bool build,
 
 }  // namespace
 
+int run_android_command(const std::vector<std::string>& args) {
+  if (args.empty() || args[0] == "--help" || args[0] == "-h") {
+    print_usage(std::cout);
+    return 0;
+  }
+  if (args[0] != "init") {
+    std::cerr << "error: expected 'chupa android init'\n";
+    return 1;
+  }
+  fs::path directory = ".";
+  std::string error;
+  for (std::size_t i = 1; i < args.size(); ++i) {
+    const std::string& argument = args[i];
+    if (argument == "--help" || argument == "-h") {
+      print_usage(std::cout);
+      return 0;
+    }
+    if (argument == "--dir" || argument.rfind("--dir=", 0) == 0) {
+      std::string value;
+      if (!option_value(args, i, "--dir", value, error)) {
+        std::cerr << "error: " << error << "\n";
+        return 1;
+      }
+      directory = value;
+      continue;
+    }
+    std::cerr << "error: unknown option '" << argument << "'\n";
+    return 1;
+  }
+  return run_android_init(directory);
+}
+
 int main(int argc, char** argv) {
   std::vector<std::string> args;
   args.reserve(static_cast<std::size_t>(argc > 0 ? argc - 1 : 0));
@@ -1543,6 +2155,9 @@ int main(int argc, char** argv) {
     }
     if (command == "build") {
       return run_dir_command(rest, true, argv[0]);
+    }
+    if (command == "android") {
+      return run_android_command(rest);
     }
   } catch (const std::exception& exception) {
     std::cerr << "error: " << exception.what() << "\n";

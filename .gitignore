@@ -12,3 +12,7 @@ compile_commands.json
 
 # Local design reference; the tracked logo is assets/chupa-logo.svg
 /chupa.png
+/android/.gradle/
+/android/.cxx/
+/android/app/build/
+/android/local.properties

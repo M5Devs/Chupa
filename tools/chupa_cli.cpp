@@ -234,9 +234,28 @@ void stop_background(std::unique_ptr<chupa::process::ChildProcess>& child) {
   child.reset();
 }
 
+std::string environment_value(const char* name) {
+#if defined(_MSC_VER)
+  char* value = nullptr;
+  std::size_t length = 0;
+  if (_dupenv_s(&value, &length, name) != 0 || value == nullptr) {
+    return {};
+  }
+  std::string result(value);
+  std::free(value);
+  return result;
+#else
+  if (const char* value = std::getenv(name)) {
+    return value;
+  }
+  return {};
+#endif
+}
+
 fs::path find_source_dir(const char* argv0) {
-  if (const char* env = std::getenv("CHUPA_SOURCE_DIR")) {
-    const fs::path candidate(env);
+  const std::string env_source = environment_value("CHUPA_SOURCE_DIR");
+  if (!env_source.empty()) {
+    const fs::path candidate(env_source);
     std::error_code ec;
     if (fs::exists(candidate / "CMakeLists.txt", ec) &&
         fs::exists(candidate / "include" / "chupa" / "app.hpp", ec)) {

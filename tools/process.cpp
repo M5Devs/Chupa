@@ -1,6 +1,7 @@
 #include "process.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <thread>
 #include <utility>
@@ -60,6 +61,27 @@ std::string build_windows_command_line(const std::vector<std::string>& argv) {
     command_line += quote_windows_arg(argv[i]);
   }
   return command_line;
+}
+
+#else
+
+bool write_all(int fd, const void* data, std::size_t size) {
+  const char* bytes = static_cast<const char*>(data);
+  while (size > 0) {
+    const ssize_t written = ::write(fd, bytes, size);
+    if (written < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return false;
+    }
+    if (written == 0) {
+      return false;
+    }
+    bytes += written;
+    size -= static_cast<std::size_t>(written);
+  }
+  return true;
 }
 
 #endif
@@ -327,7 +349,7 @@ std::unique_ptr<ChildProcess> ChildProcess::spawn(
     if (!options.working_directory.empty() &&
         ::chdir(options.working_directory.c_str()) != 0) {
       const int child_error = errno;
-      (void)::write(pipe_fds[1], &child_error, sizeof(child_error));
+      (void)write_all(pipe_fds[1], &child_error, sizeof(child_error));
       _exit(127);
     }
 
@@ -352,7 +374,7 @@ std::unique_ptr<ChildProcess> ChildProcess::spawn(
 
     ::execvp(arguments[0], arguments.data());
     const int child_error = errno;
-    (void)::write(pipe_fds[1], &child_error, sizeof(child_error));
+    (void)write_all(pipe_fds[1], &child_error, sizeof(child_error));
     _exit(127);
   }
 

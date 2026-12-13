@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Chupa VERSION 0.1.0 LANGUAGES CXX)
+project(Chupa VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,6 +23,18 @@ else()
 endif()
 message(STATUS "Chupa: using ${CHUPA_WEBKIT_PACKAGE} ${WEBKIT2GTK_VERSION}")
 
+find_package(nlohmann_json QUIET)
+if(NOT nlohmann_json_FOUND)
+  message(STATUS "Chupa: nlohmann_json not found; fetching v3.11.3")
+  include(FetchContent)
+  FetchContent_Declare(
+    nlohmann_json
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  )
+  FetchContent_MakeAvailable(nlohmann_json)
+endif()
+
 set(CHUPA_WARNING_FLAGS "")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   list(APPEND CHUPA_WARNING_FLAGS -Wall -Wextra)
@@ -31,13 +43,21 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endif()
 endif()
 
-add_library(chupa_core STATIC src/platform/linux/webview_linux.cpp)
+set(CHUPA_TEST_ENV
+  "WEBKIT_DISABLE_COMPOSITING_MODE=1;WEBKIT_DISABLE_DMABUF_RENDERER=1;WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1;LIBGL_ALWAYS_SOFTWARE=1;GDK_BACKEND=x11;NO_AT_BRIDGE=1")
+
+add_library(chupa_core STATIC
+  src/ipc/router.cpp
+  src/platform/linux/webview_linux.cpp)
 add_library(chupa::core ALIAS chupa_core)
 target_compile_features(chupa_core PUBLIC cxx_std_20)
 target_include_directories(chupa_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
-target_link_libraries(chupa_core PUBLIC PkgConfig::GTK3 PkgConfig::WEBKIT2GTK)
+target_link_libraries(chupa_core PUBLIC
+  PkgConfig::GTK3
+  PkgConfig::WEBKIT2GTK
+  nlohmann_json::nlohmann_json)
 target_compile_options(chupa_core PRIVATE ${CHUPA_WARNING_FLAGS})
 
 include(CTest)
@@ -45,6 +65,7 @@ if(BUILD_TESTING)
   add_executable(chupa_header_check tests/header_check.cpp)
   target_compile_features(chupa_header_check PRIVATE cxx_std_20)
   target_include_directories(chupa_header_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(chupa_header_check PRIVATE nlohmann_json::nlohmann_json)
   target_compile_options(chupa_header_check PRIVATE ${CHUPA_WARNING_FLAGS})
   add_test(NAME chupa_header_self_contained COMMAND chupa_header_check)
 
@@ -53,9 +74,16 @@ if(BUILD_TESTING)
   target_link_libraries(chupa_smoke_test PRIVATE chupa::core)
   target_compile_options(chupa_smoke_test PRIVATE ${CHUPA_WARNING_FLAGS})
   add_test(NAME chupa_smoke_test COMMAND chupa_smoke_test)
-  set_tests_properties(chupa_smoke_test PROPERTIES
+
+  add_executable(chupa_ipc_test tests/ipc_test.cpp)
+  target_compile_features(chupa_ipc_test PRIVATE cxx_std_20)
+  target_link_libraries(chupa_ipc_test PRIVATE chupa::core)
+  target_compile_options(chupa_ipc_test PRIVATE ${CHUPA_WARNING_FLAGS})
+  add_test(NAME chupa_ipc_test COMMAND chupa_ipc_test)
+
+  set_tests_properties(chupa_smoke_test chupa_ipc_test PROPERTIES
     TIMEOUT 60
-    ENVIRONMENT "WEBKIT_DISABLE_COMPOSITING_MODE=1;WEBKIT_DISABLE_DMABUF_RENDERER=1;WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1;LIBGL_ALWAYS_SOFTWARE=1;GDK_BACKEND=x11;NO_AT_BRIDGE=1")
+    ENVIRONMENT "${CHUPA_TEST_ENV}")
 endif()
 
 install(TARGETS chupa_core ARCHIVE DESTINATION lib)

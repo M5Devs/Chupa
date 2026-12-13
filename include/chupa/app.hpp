@@ -1,9 +1,13 @@
 #pragma once
 
+#include <chupa/ipc.hpp>
+
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace chupa {
 
@@ -27,6 +31,31 @@ class Window {
   void navigate(std::string_view url);
   void eval_js(std::string_view script);
   void on_message(std::function<void(std::string_view)> cb);
+
+  // Registers a typed IPC command. Argument and return types are deduced from
+  // the callable; JSON values are decoded positionally from the invoke args.
+  template <typename Callable>
+  void bind(std::string name, Callable&& callable) {
+    router().bind(std::move(name), std::forward<Callable>(callable));
+  }
+
+  void bind_raw(std::string name,
+                std::function<nlohmann::json(const nlohmann::json&)> handler) {
+    router().bind_raw(std::move(name), std::move(handler));
+  }
+
+  // C++ -> JS event.
+  template <typename Payload = std::nullptr_t>
+  void emit(std::string_view event_name, Payload&& payload = nullptr) {
+    router().emit(event_name, std::forward<Payload>(payload));
+  }
+
+  // JS -> C++ event. The returned handle stays active until unlisten().
+  template <typename Callback>
+  ListenerHandle listen(std::string name, Callback&& callback) {
+    return router().listen(std::move(name), std::forward<Callback>(callback));
+  }
+
   void show();
   void close();
   void run();
@@ -35,6 +64,7 @@ class Window {
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  IpcRouter& router();
 };
 
 class App {
@@ -48,6 +78,27 @@ class App {
   App& operator=(App&&) = delete;
 
   Window& window();
+
+  template <typename Callable>
+  void bind(std::string name, Callable&& callable) {
+    window().bind(std::move(name), std::forward<Callable>(callable));
+  }
+
+  void bind_raw(std::string name,
+                std::function<nlohmann::json(const nlohmann::json&)> handler) {
+    window().bind_raw(std::move(name), std::move(handler));
+  }
+
+  template <typename Payload = std::nullptr_t>
+  void emit(std::string_view event_name, Payload&& payload = nullptr) {
+    window().emit(event_name, std::forward<Payload>(payload));
+  }
+
+  template <typename Callback>
+  ListenerHandle listen(std::string name, Callback&& callback) {
+    return window().listen(std::move(name), std::forward<Callback>(callback));
+  }
+
   void run();
   void quit();
 

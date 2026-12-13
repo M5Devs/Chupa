@@ -23,20 +23,6 @@ bool ensure_gtk_initialized() {
 
 std::string to_string(std::string_view value) { return std::string(value); }
 
-constexpr char kChupaShim[] = R"JS((function () {
-  if (window.chupa && window.chupa.postMessage) {
-    return;
-  }
-  window.chupa = {
-    postMessage: function (message) {
-      if (window.webkit && window.webkit.messageHandlers &&
-          window.webkit.messageHandlers.chupa) {
-        window.webkit.messageHandlers.chupa.postMessage(String(message));
-      }
-    }
-  };
-})();)JS";
-
 #if defined(WEBKIT_CHECK_VERSION) && WEBKIT_CHECK_VERSION(2, 40, 0)
 void on_evaluate_javascript_finished(GObject* source, GAsyncResult* result, gpointer) {
   GError* error = nullptr;
@@ -70,6 +56,7 @@ struct Window::Impl {
   GtkWidget* window = nullptr;
   GtkWidget* webview = nullptr;
   WebKitUserContentManager* content_manager = nullptr;
+  IpcRouter ipc;
   std::atomic<GMainLoop*> loop{nullptr};
   std::function<void(std::string_view)> message_callback;
   std::atomic<bool> running{false};
@@ -114,6 +101,11 @@ struct Window::Impl {
     // Copy before invoking: the callback is allowed to call close()/quit(),
     // which may mutate or release state owned by this Impl.
     auto callback = self->message_callback;
+
+    // Route IPC envelopes first, then preserve M1 on_message semantics by
+    // delivering every raw message to the user callback.
+    self->ipc.handle_message(message);
+
     if (callback) {
       callback(std::string_view(message));
     }
@@ -139,6 +131,7 @@ struct Window::Impl {
 
 Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
   impl_->config = std::move(config);
+  impl_->ipc.set_sender([this](std::string_view script) { eval_js(script); });
 
   if (!ensure_gtk_initialized()) {
     throw std::runtime_error(
@@ -165,8 +158,9 @@ Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
     throw std::runtime_error("chupa: failed to register the 'chupa' script message handler");
   }
 
+  const std::string shim_source(IpcRouter::shim_script());
   WebKitUserScript* shim = webkit_user_script_new(
-      kChupaShim, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+      shim_source.c_str(), WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
       WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
   webkit_user_content_manager_add_script(impl_->content_manager, shim);
   webkit_user_script_unref(shim);
@@ -276,6 +270,8 @@ void Window::run() {
 }
 
 void Window::quit() { impl_->request_quit(); }
+
+IpcRouter& Window::router() { return impl_->ipc; }
 
 struct App::Impl {
   std::unique_ptr<Window> window;

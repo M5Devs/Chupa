@@ -735,6 +735,7 @@ public class ChupaActivity extends Activity {
   }
 
   @Override
+  @SuppressWarnings("deprecation")
   public void onBackPressed() {
     if (webView != null && webView.canGoBack()) {
       webView.goBack();

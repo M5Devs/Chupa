@@ -26,7 +26,8 @@ and the lollipop logo above. Milestone 6 adds the Android NDK backend, a
 minimal Java Activity host, `chupa android init` scaffolding, and Android CI.
 Milestone 7 upgrades IPC to Tauri v2 parity with origin/ACL scoping,
 high-speed binary `chupa://__ipc/` fetch requests, and thread-safe streaming
-channels.
+channels. Milestone 8 adds an extensible `chupa::Plugin` architecture plus
+native dialogs, clipboard access, and single-instance forwarding.
 
 Dual-licensed under [Apache-2.0](LICENSE-APACHE) OR [MIT](LICENSE-MIT).
 
@@ -229,7 +230,7 @@ window.chupa.postMessage("raw message for on_message()");
 - `.github/workflows/ci.yml` builds and tests Linux Debug + Release
   (`-DCHUPA_WERROR=ON`), builds the full Windows MSVC target set with WebView2,
   and builds the full macOS Clang/ARC target set with `-DCHUPA_WERROR=ON`.
-  Linux runs all six CTest tests under Xvfb; Windows and macOS build the CLI
+  Linux runs all eight CTest tests under Xvfb; Windows and macOS build the CLI
   and run the header and CLI tests.
 
 ### CLI & templates (M5)
@@ -806,6 +807,128 @@ await window.chupa.invoke("add", [20, 22]);       // positional arguments
 await window.chupa.invoke("greet", "Ada");        // one non-array argument
 await window.chupa.invoke("sum", [1, 2, 3, 4]);   // one array argument
 await window.chupa.invoke("sum", [[1, 2, 3, 4]]); // also one array argument
+```
+
+### Plugins: dialogs, clipboard & single instance (M8)
+
+Chupa plugins are ordinary C++ classes with an optional lifecycle:
+
+```cpp
+#include <chupa/app.hpp>
+#include <chupa/plugins.hpp>
+
+class MyPlugin final : public chupa::Plugin {
+ public:
+  std::string_view name() const override { return "my-plugin"; }
+
+  void on_register(chupa::App& app) override {
+    app.bind("my-plugin|ping", [] { return std::string("pong"); });
+  }
+
+  void on_shutdown(chupa::App&) override {
+    // Release resources while the Window is still alive.
+  }
+};
+
+int main() {
+  chupa::App app({.title = "Plugins", .width = 900, .height = 640});
+
+  app.add_plugin<chupa::plugins::DialogPlugin>();
+  app.add_plugin<chupa::plugins::ClipboardPlugin>();
+  app.add_plugin<chupa::plugins::SingleInstancePlugin>(
+      "com.example.my-app", std::vector<std::string>{"--opened"});
+  app.add_plugin<MyPlugin>();
+
+  app.window().set_html("<h1>Chupa plugins</h1>");
+  app.window().show();
+  app.run();
+}
+```
+
+`add_plugin()` takes ownership and calls `on_register()` immediately. Plugins
+shut down in reverse registration order from `App`'s destructor, before the
+window is destroyed. `app.add_plugin<T>(args...)` is a convenience overload
+that returns a `T&`.
+
+All built-in commands use the M7 trusted-origin default ACL. They are available
+to `chupa://app` and other trusted local origins, but not to arbitrary
+`file://`, `http://`, or remote pages unless the application explicitly adds
+that origin with `allow_dev_origin()`.
+
+#### Dialogs
+
+```js
+const file = await window.chupa.invoke("plugin:dialog|open_file", [{
+  title: "Choose a document",
+  default_path: "/home/me/Documents",
+  filters: [
+    { name: "Text", patterns: ["*.txt", "*.md"] },
+    { name: "Images", extensions: ["png", "jpg"] },
+  ],
+}]);
+
+const destination = await window.chupa.invoke("plugin:dialog|save_file", [{
+  title: "Export",
+  default_path: "report.txt",
+}]);
+
+const folder = await window.chupa.invoke("plugin:dialog|open_folder", [{
+  title: "Choose a folder",
+}]);
+
+if (file === null) {
+  // The user cancelled.
+}
+```
+
+Linux uses `GtkFileChooserNative` (falling back to the GTK file chooser
+implementation), Windows uses `IFileOpenDialog` / `IFileSaveDialog`, macOS uses
+`NSOpenPanel` / `NSSavePanel`, and Android returns `"unsupported on Android"`.
+
+#### Clipboard
+
+```js
+await window.chupa.invoke("plugin:clipboard|write_text", ["hello chupa"]);
+const text = await window.chupa.invoke("plugin:clipboard|read_text", []);
+```
+
+Linux uses the GTK `GDK_SELECTION_CLIPBOARD`, Windows uses
+`CF_UNICODETEXT` with UTF-8/UTF-16 conversion, macOS uses
+`NSPasteboard.generalPasteboard`, and Android returns
+`"unsupported on Android"`.
+
+#### Single instance
+
+```cpp
+auto& single = app.add_plugin<chupa::plugins::SingleInstancePlugin>(
+    "com.example.my-app", std::vector<std::string>(argv + 1, argv + argc));
+if (!single.is_primary()) {
+  return 0;  // Another instance is running; args were forwarded to it.
+}
+
+// In the page:
+// window.chupa.listen("single-instance", (payload) => {
+//   console.log(payload.args);
+// });
+```
+
+The primary process holds an OS lock and listens for forwarded arguments. On
+POSIX this is `flock` plus an `AF_UNIX` socket in `$XDG_RUNTIME_DIR` (or the
+temporary directory); on Windows it is `CreateMutexW` plus a named pipe.
+Android uses a compile-safe no-op. The primary emits a `"single-instance"`
+event with `{ args: string[] }` whenever a secondary instance starts. Secondary
+instances can exit cleanly after checking `is_primary()`.
+
+`chupa::SingleInstanceGuard` can be used directly without the plugin:
+
+```cpp
+chupa::plugins::SingleInstanceGuard guard("com.example.my-app",
+                                          std::vector<std::string>{"--foo"});
+if (guard.is_primary()) {
+  guard.set_callback([](std::vector<std::string> args) {
+    // args were forwarded by a secondary instance.
+  });
+}
 ```
 
 ## License

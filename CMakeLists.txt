@@ -53,7 +53,10 @@ set(CHUPA_TEST_ENV "")
 
 if(ANDROID)
   find_package(Threads REQUIRED)
-  list(APPEND CHUPA_PLATFORM_SOURCES src/platform/android/webview_android.cpp)
+  list(APPEND CHUPA_PLATFORM_SOURCES
+    src/platform/android/webview_android.cpp
+    src/plugins/dialog_android.cpp
+    src/plugins/clipboard_android.cpp)
   list(APPEND CHUPA_PLATFORM_LIBRARIES Threads::Threads log android)
 elseif(WIN32)
   set(CHUPA_WEBVIEW2_VERSION "1.0.4370.26" CACHE STRING
@@ -106,18 +109,27 @@ elseif(WIN32)
   set_target_properties(chupa_webview2_loader PROPERTIES
     IMPORTED_LOCATION "${CHUPA_WEBVIEW2_LOADER}")
 
-  list(APPEND CHUPA_PLATFORM_SOURCES src/platform/windows/webview_windows.cpp)
+  list(APPEND CHUPA_PLATFORM_SOURCES
+    src/platform/windows/webview_windows.cpp
+    src/plugins/dialog_windows.cpp
+    src/plugins/clipboard_windows.cpp)
   list(APPEND CHUPA_PLATFORM_LIBRARIES
-    chupa_webview2_loader user32 ole32 shlwapi advapi32 version)
+    chupa_webview2_loader user32 ole32 uuid shell32 shlwapi advapi32 version)
   list(APPEND CHUPA_PLATFORM_INCLUDE_DIRS
     "${CHUPA_WEBVIEW2_ROOT}/build/native/include")
 elseif(APPLE)
   find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
   find_library(WEBKIT_FRAMEWORK WebKit REQUIRED)
 
-  list(APPEND CHUPA_PLATFORM_SOURCES src/platform/macos/webview_macos.mm)
+  list(APPEND CHUPA_PLATFORM_SOURCES
+    src/platform/macos/webview_macos.mm
+    src/plugins/dialog_macos.mm
+    src/plugins/clipboard_macos.mm)
   list(APPEND CHUPA_PLATFORM_LIBRARIES ${COCOA_FRAMEWORK} ${WEBKIT_FRAMEWORK})
-  set_source_files_properties(src/platform/macos/webview_macos.mm
+  set_source_files_properties(
+    src/platform/macos/webview_macos.mm
+    src/plugins/dialog_macos.mm
+    src/plugins/clipboard_macos.mm
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 else()
   find_package(PkgConfig REQUIRED)
@@ -132,7 +144,10 @@ else()
   endif()
   message(STATUS "Chupa: using ${CHUPA_WEBKIT_PACKAGE} ${WEBKIT2GTK_VERSION}")
 
-  list(APPEND CHUPA_PLATFORM_SOURCES src/platform/linux/webview_linux.cpp)
+  list(APPEND CHUPA_PLATFORM_SOURCES
+    src/platform/linux/webview_linux.cpp
+    src/plugins/dialog_linux.cpp
+    src/plugins/clipboard_linux.cpp)
   list(APPEND CHUPA_PLATFORM_LIBRARIES PkgConfig::GTK3 PkgConfig::WEBKIT2GTK)
   set(CHUPA_TEST_ENV
     "WEBKIT_DISABLE_COMPOSITING_MODE=1;WEBKIT_DISABLE_DMABUF_RENDERER=1;WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1;LIBGL_ALWAYS_SOFTWARE=1;GDK_BACKEND=x11;NO_AT_BRIDGE=1")
@@ -141,6 +156,11 @@ endif()
 add_library(chupa_core STATIC
   src/assets.cpp
   src/ipc/router.cpp
+  src/plugin.cpp
+  src/plugins/dialog_plugin.cpp
+  src/plugins/clipboard_plugin.cpp
+  src/plugins/single_instance_plugin.cpp
+  src/plugins/single_instance.cpp
   ${CHUPA_PLATFORM_SOURCES})
 add_library(chupa::core ALIAS chupa_core)
 target_compile_features(chupa_core PUBLIC cxx_std_20)
@@ -216,6 +236,12 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
   target_compile_options(chupa_ipc_v2_test PRIVATE ${CHUPA_WARNING_FLAGS})
   add_test(NAME chupa_ipc_v2_test COMMAND chupa_ipc_v2_test)
 
+  add_executable(chupa_plugins_test tests/plugins_test.cpp)
+  target_compile_features(chupa_plugins_test PRIVATE cxx_std_20)
+  target_link_libraries(chupa_plugins_test PRIVATE chupa::core)
+  target_compile_options(chupa_plugins_test PRIVATE ${CHUPA_WARNING_FLAGS})
+  add_test(NAME chupa_plugins_test COMMAND chupa_plugins_test)
+
   add_executable(chupa_assets_test tests/assets_test.cpp)
   target_compile_features(chupa_assets_test PRIVATE cxx_std_20)
   target_link_libraries(chupa_assets_test PRIVATE chupa::core)
@@ -243,8 +269,8 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
   endif()
 
   set(CHUPA_GUI_TESTS
-    chupa_smoke_test chupa_ipc_test chupa_ipc_v2_test chupa_assets_test
-    chupa_window_test)
+    chupa_smoke_test chupa_ipc_test chupa_ipc_v2_test chupa_plugins_test
+    chupa_assets_test chupa_window_test)
   set_tests_properties(${CHUPA_GUI_TESTS} PROPERTIES TIMEOUT 60)
   if(CHUPA_TEST_ENV)
     set_tests_properties(${CHUPA_GUI_TESTS} PROPERTIES

@@ -2,6 +2,7 @@
 
 #include <chupa/assets.hpp>
 #include <chupa/ipc.hpp>
+#include <chupa/plugin.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -126,6 +128,21 @@ class App {
 
   Window& window();
 
+  // Registers a plugin and immediately invokes Plugin::on_register(). The App
+  // owns the plugin until shutdown, then calls Plugin::on_shutdown().
+  void add_plugin(std::unique_ptr<Plugin> plugin) {
+    plugins_->add(std::move(plugin));
+  }
+
+  template <typename T, typename... Args>
+  T& add_plugin(Args&&... args) {
+    static_assert(std::is_base_of_v<Plugin, T>, "add_plugin<T> requires a chupa::Plugin");
+    auto plugin = std::make_unique<T>(std::forward<Args>(args)...);
+    T& reference = *plugin;
+    add_plugin(std::move(plugin));
+    return reference;
+  }
+
   void set_title(std::string_view title) { window().set_title(title); }
   void set_size(int width, int height) { window().set_size(width, height); }
   void set_min_size(int width, int height) { window().set_min_size(width, height); }
@@ -191,6 +208,9 @@ class App {
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
+  // Declared after impl_ so plugins shut down before the Window is destroyed.
+  std::unique_ptr<detail::PluginRegistry> plugins_ =
+      std::make_unique<detail::PluginRegistry>(this);
 };
 
 }  // namespace chupa

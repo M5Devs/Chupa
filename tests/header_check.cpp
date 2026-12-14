@@ -1,8 +1,14 @@
 // Compiles with only the public header on the include path. If app.hpp leaked
 // any GTK/WebKit header this translation unit would fail to build.
 #include <chupa/app.hpp>
+#include <chupa/plugin.hpp>
+#include <chupa/plugins.hpp>
 
 #include <type_traits>
+
+static_assert(std::has_virtual_destructor_v<chupa::Plugin>);
+static_assert(!std::is_copy_constructible_v<chupa::plugins::SingleInstanceGuard>);
+static_assert(!std::is_move_constructible_v<chupa::plugins::SingleInstanceGuard>);
 
 static_assert(!std::is_copy_constructible_v<chupa::Window>);
 static_assert(!std::is_copy_assignable_v<chupa::Window>);

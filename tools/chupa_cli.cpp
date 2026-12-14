@@ -359,17 +359,43 @@ constexpr char kChupaDts[] = R"CHUPA(export {};
 export type ChupaPayload = unknown;
 export type ChupaListener = (payload: ChupaPayload) => void;
 
+export interface DialogFilter {
+  name?: string;
+  patterns?: string[];
+  extensions?: string[] | string;
+}
+
+export interface DialogOptions {
+  title?: string;
+  default_path?: string;
+  filters?: Array<DialogFilter | string>;
+}
+
+export interface SingleInstanceEvent {
+  args: string[];
+}
+
 export interface Chupa {
   /**
    * Invoke a command registered with app.bind() or window.bind().
    * Positional arguments are passed as an array.
+   *
+   * Built-in plugin commands:
+   * - plugin:dialog|open_file(options?: DialogOptions): Promise<string | null>
+   * - plugin:dialog|save_file(options?: DialogOptions): Promise<string | null>
+   * - plugin:dialog|open_folder(options?: DialogOptions): Promise<string | null>
+   * - plugin:clipboard|write_text(text: string): Promise<string>
+   * - plugin:clipboard|read_text(): Promise<string>
    */
   invoke<T = unknown>(
     command: string,
     args?: ChupaPayload | ChupaPayload[],
   ): Promise<T>;
 
-  /** Listen for a C++ -> JS event. Returns an unsubscribe function. */
+  /**
+   * Listen for a C++ -> JS event. Returns an unsubscribe function.
+   * SingleInstancePlugin emits "single-instance" with { args: string[] }.
+   */
   listen(name: string, callback: ChupaListener): () => void;
 
   /** Emit a JS -> C++ event. */

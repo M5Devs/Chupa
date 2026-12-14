@@ -208,6 +208,9 @@ void test_template(const fs::path& cli, const fs::path& temp,
     require_contains(project / "frontend" / "src" / "chupa.d.ts", "listen");
     require_contains(project / "frontend" / "src" / "chupa.d.ts", "emit");
     require_contains(project / "frontend" / "src" / "chupa.d.ts", "postMessage");
+    require_contains(project / "frontend" / "src" / "chupa.d.ts", "plugin:dialog|open_file");
+    require_contains(project / "frontend" / "src" / "chupa.d.ts", "plugin:clipboard|read_text");
+    require_contains(project / "frontend" / "src" / "chupa.d.ts", "single-instance");
   } else {
     require_file(project / "frontend" / "package.json");
     require_file(project / "frontend" / "astro.config.mjs");
@@ -217,6 +220,9 @@ void test_template(const fs::path& cli, const fs::path& temp,
     require_contains(project / "frontend" / "src" / "chupa.d.ts", "listen");
     require_contains(project / "frontend" / "src" / "chupa.d.ts", "emit");
     require_contains(project / "frontend" / "src" / "chupa.d.ts", "postMessage");
+    require_contains(project / "frontend" / "src" / "chupa.d.ts", "plugin:dialog|open_file");
+    require_contains(project / "frontend" / "src" / "chupa.d.ts", "plugin:clipboard|read_text");
+    require_contains(project / "frontend" / "src" / "chupa.d.ts", "single-instance");
   }
 }
 

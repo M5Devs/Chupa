@@ -102,7 +102,7 @@ std::vector<std::uint8_t> read_stream(IStream* stream) {
   if (stream == nullptr) {
     return result;
   }
-  ULARGE_INTEGER start{};
+  LARGE_INTEGER start{};
   start.QuadPart = 0;
   stream->Seek(start, STREAM_SEEK_SET, nullptr);
   std::uint8_t buffer[4096];

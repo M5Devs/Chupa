@@ -552,7 +552,8 @@ Java_dev_chupa_ChupaActivity_nativeInit(JNIEnv* env, jobject, jobject activity,
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_dev_chupa_ChupaActivity_nativeOnMessage(JNIEnv* env, jobject, jstring message) {
+Java_dev_chupa_ChupaActivity_nativeOnMessage(JNIEnv* env, jobject, jstring message,
+                                              jstring origin) {
   if (env == nullptr || message == nullptr) {
     return;
   }
@@ -561,8 +562,9 @@ Java_dev_chupa_ChupaActivity_nativeOnMessage(JNIEnv* env, jobject, jstring messa
     return;
   }
   const std::string text = from_jstring(env, message);
+  const std::string page_origin = origin != nullptr ? from_jstring(env, origin) : "about:blank";
   auto callback = state->copy_message_callback();
-  state->ipc.handle_message(text);
+  state->ipc.handle_message(text, page_origin);
   if (callback) {
     callback(text);
   }

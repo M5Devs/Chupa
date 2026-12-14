@@ -210,6 +210,12 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
   target_compile_options(chupa_ipc_test PRIVATE ${CHUPA_WARNING_FLAGS})
   add_test(NAME chupa_ipc_test COMMAND chupa_ipc_test)
 
+  add_executable(chupa_ipc_v2_test tests/ipc_v2_test.cpp)
+  target_compile_features(chupa_ipc_v2_test PRIVATE cxx_std_20)
+  target_link_libraries(chupa_ipc_v2_test PRIVATE chupa::core)
+  target_compile_options(chupa_ipc_v2_test PRIVATE ${CHUPA_WARNING_FLAGS})
+  add_test(NAME chupa_ipc_v2_test COMMAND chupa_ipc_v2_test)
+
   add_executable(chupa_assets_test tests/assets_test.cpp)
   target_compile_features(chupa_assets_test PRIVATE cxx_std_20)
   target_link_libraries(chupa_assets_test PRIVATE chupa::core)
@@ -237,7 +243,8 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
   endif()
 
   set(CHUPA_GUI_TESTS
-    chupa_smoke_test chupa_ipc_test chupa_assets_test chupa_window_test)
+    chupa_smoke_test chupa_ipc_test chupa_ipc_v2_test chupa_assets_test
+    chupa_window_test)
   set_tests_properties(${CHUPA_GUI_TESTS} PROPERTIES TIMEOUT 60)
   if(CHUPA_TEST_ENV)
     set_tests_properties(${CHUPA_GUI_TESTS} PROPERTIES

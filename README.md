@@ -24,6 +24,9 @@ Milestone 5 added the pure-C++20 `chupa` CLI, ready-to-build `vanilla`,
 `svelte-ts`, and `astro` project templates, TypeScript `chupa.d.ts` bindings,
 and the lollipop logo above. Milestone 6 adds the Android NDK backend, a
 minimal Java Activity host, `chupa android init` scaffolding, and Android CI.
+Milestone 7 upgrades IPC to Tauri v2 parity with origin/ACL scoping,
+high-speed binary `chupa://__ipc/` fetch requests, and thread-safe streaming
+channels.
 
 Dual-licensed under [Apache-2.0](LICENSE-APACHE) OR [MIT](LICENSE-MIT).
 
@@ -307,6 +310,64 @@ window.chupa.postMessage("raw message for on_message()");
   `-DCHUPA_PACKER_EXECUTABLE=<host packer>` or explicit
   `CPP`/`HPP` files.
 
+### IPC v2: ACL, binary fetch, and channels (M7)
+
+- Commands are origin-scoped by default. Trusted local origins are
+  `chupa://app`, `chupa://localhost`, and `null`/`about:blank` (used by
+  `set_html`). Add a development origin with
+  `app.allow_dev_origin("http://localhost:5173")`, or replace the default
+  policy with `app.set_default_ipc_policy(...)`.
+- Every command can use a per-command policy:
+  ```cpp
+  app.bind("admin", [] { return "ok"; },
+           chupa::CommandOptions{{"https://trusted.example"}});
+  app.bind("open", [] { return 42; },
+           chupa::CommandOptions{{}, true});
+  ```
+  An untrusted origin receives a rejection with the exact message
+  `"permission denied"`; the platform backends pass the active page URL into
+  `IpcRouter`, which normalizes it to a scheme/host/port origin.
+- On desktop `chupa://` pages, `window.chupa.invoke()` uses
+  `fetch("chupa://__ipc/<cmd>", { method: "POST", body: JSON.stringify(args) })`.
+  Linux reads the POST body with `webkit_uri_scheme_request_get_http_body()`,
+  Windows reads the WebView2 request `IStream`, and macOS reads
+  `NSURLRequest.HTTPBody`. Responses use `application/json` or
+  `application/octet-stream` and return `403` for ACL failures.
+- Commands may return raw `chupa::Binary` bytes:
+  ```cpp
+  window.bind("get_bytes", [] {
+    return chupa::Binary{{0, 1, 2, 3, 255, 42}};
+  });
+  ```
+  On the fetch path JavaScript receives a real `ArrayBuffer`. On the
+  `postMessage` fallback (HTTP, file, about:blank, Android) the shim decodes a
+  Base64 marker into an `ArrayBuffer` as well.
+- Streaming channels are thread-safe:
+  ```cpp
+  window.bind("progress", [](chupa::Channel channel) {
+    std::thread([channel]() mutable {
+      for (int i = 1; i <= 3; ++i) {
+        channel.send(i);  // JSON, string, or chupa::Binary chunks
+      }
+      channel.close();
+    }).detach();
+  });
+  ```
+  ```js
+  const ch = window.chupa.createChannel(
+    (data) => console.log("chunk", data),
+    () => console.log("closed"));
+  await window.chupa.invoke("progress", [ch.id]);
+  ```
+  `chupa::Channel` is copyable/movable and backed by `std::shared_ptr` state;
+  sends from any thread are marshalled onto the WebView UI thread. Commands can
+  accept a `chupa::Channel` argument directly, or use
+  `app.get_channel(id)` / `window.get_channel(id)`.
+- Android keeps `window.__chupaAndroid.postMessage` as the primary request
+  path because Android `WebResourceRequest` does not expose POST bodies. The
+  Java host still passes `webView.getUrl()` into `nativeOnMessage`, so the same
+  ACL checks apply.
+
 ## Layout
 
 ```
@@ -327,6 +388,7 @@ cmake/ChupaAssets.cmake                chupa_embed_assets() helper
 assets/chupa-logo.svg                  lollipop + browser + C++ logo
 tests/smoke_test.cpp                   M1 ping/pong smoke test
 tests/ipc_test.cpp                     end-to-end invoke/error/event test
+tests/ipc_v2_test.cpp                  ACL, binary fetch, and channel test
 tests/assets_test.cpp                  end-to-end chupa:// + embedded assets test
 tests/window_test.cpp                  window controls and DevTools test
 tests/cli_test.cpp                     CLI help/version/templates/Android/generated-app test
@@ -556,6 +618,12 @@ The test suite covers:
   computed style, an ES-module import, `fetch("chupa://app/data.json")`,
   root-path normalization, manually registered assets, `window.chupa.invoke()`,
   and clean missing-asset failure.
+- `chupa_ipc_v2_test`: verifies trusted `chupa://app` and about:blank
+  commands, rejects an untrusted `file://` origin with `"permission denied"`,
+  accepts an explicitly allowed `file://` origin, checks a binary
+  `ArrayBuffer` against exact C++ bytes on both the fetch and postMessage
+  fallback paths, and verifies three ordered channel chunks followed by
+  `on_close`.
 - `chupa_window_test`: exercises every M4 window control and `open_devtools()`
   without warnings or crashes.
 - `chupa_cli_test`: checks `chupa --help` / `--version`, runs `chupa init` for

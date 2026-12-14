@@ -68,9 +68,7 @@ struct MacState : std::enable_shared_from_this<MacState> {
   bool decorations = true;
   bool devtools = false;
 
-  MacState() {
-    ipc.set_sender([this](std::string_view script) { eval_js(script); });
-  }
+  MacState() = default;
 
   ~MacState() {
     closing = true;
@@ -114,12 +112,22 @@ struct MacState : std::enable_shared_from_this<MacState> {
     [webview evaluateJavaScript:to_nsstring(script) completionHandler:nil];
   }
 
-  void handle_message(std::string message) {
+  void handle_message(std::string message, std::string origin) {
     auto callback = message_callback;
-    ipc.handle_message(message);
+    ipc.handle_message(message, origin);
     if (callback) {
       callback(std::string_view(message));
     }
+  }
+
+  void post_script(std::string_view script) {
+    std::string owned(script);
+    std::weak_ptr<MacState> weak = weak_from_this();
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (auto state = weak.lock()) {
+        state->eval_js(owned);
+      }
+    });
   }
 
   void request_quit() {
@@ -157,7 +165,8 @@ struct MacState : std::enable_shared_from_this<MacState> {
 @end
 
 @interface ChupaSchemeHandler : NSObject <WKURLSchemeHandler>
-- (instancetype)initWithAssets:(std::shared_ptr<chupa::AssetBundle>)assets;
+- (instancetype)initWithState:(std::weak_ptr<chupa::MacState>)state
+                       assets:(std::shared_ptr<chupa::AssetBundle>)assets;
 @end
 
 @implementation ChupaWindowDelegate {
@@ -200,19 +209,26 @@ struct MacState : std::enable_shared_from_this<MacState> {
     return;
   }
   if (auto state = _state.lock()) {
-    state->handle_message(chupa::from_nsstring(message.body));
+    std::string origin = "about:blank";
+    if (message.webView.URL != nil) {
+      origin = chupa::from_nsstring(message.webView.URL.absoluteString);
+    }
+    state->handle_message(chupa::from_nsstring(message.body), origin);
   }
 }
 
 @end
 
 @implementation ChupaSchemeHandler {
+  std::weak_ptr<chupa::MacState> _state;
   std::shared_ptr<chupa::AssetBundle> _assets;
 }
 
-- (instancetype)initWithAssets:(std::shared_ptr<chupa::AssetBundle>)assets {
+- (instancetype)initWithState:(std::weak_ptr<chupa::MacState>)state
+                       assets:(std::shared_ptr<chupa::AssetBundle>)assets {
   self = [super init];
   if (self) {
+    _state = std::move(state);
     _assets = std::move(assets);
   }
   return self;
@@ -220,8 +236,6 @@ struct MacState : std::enable_shared_from_this<MacState> {
 
 - (void)webView:(WKWebView*)webView
     startURLSchemeTask:(id<WKURLSchemeTask>)urlSchemeTask {
-  (void)webView;
-
   NSURL* url = urlSchemeTask.request.URL;
   if (url == nil) {
     NSError* error = [NSError errorWithDomain:NSURLErrorDomain
@@ -232,6 +246,47 @@ struct MacState : std::enable_shared_from_this<MacState> {
   }
 
   const std::string uri = chupa::from_nsstring(url.absoluteString);
+  auto state = _state.lock();
+  if (state && uri.rfind("chupa://__ipc/", 0) == 0) {
+    std::string method = urlSchemeTask.request.HTTPMethod != nil
+                             ? chupa::from_nsstring(urlSchemeTask.request.HTTPMethod)
+                             : "POST";
+    NSData* body_data = urlSchemeTask.request.HTTPBody;
+    std::string body;
+    if (body_data != nil) {
+      body.assign(static_cast<const char*>(body_data.bytes),
+                  static_cast<std::size_t>(body_data.length));
+    }
+    std::string origin = "about:blank";
+    if (webView.URL != nil) {
+      origin = chupa::from_nsstring(webView.URL.absoluteString);
+    }
+    const chupa::IpcRouter::HttpResponse ipc_response =
+        state->ipc.handle_http(method, uri, body, origin);
+    NSData* data = [NSData dataWithBytes:ipc_response.body.data()
+                                  length:static_cast<NSUInteger>(ipc_response.body.size())];
+    NSString* mime = chupa::to_nsstring(ipc_response.content_type);
+    NSMutableDictionary* response_headers = [@{
+      @"Content-Type" : mime,
+      @"Access-Control-Allow-Origin" : @"*",
+      @"Access-Control-Allow-Methods" : @"GET, POST, OPTIONS",
+      @"Access-Control-Allow-Headers" : @"Content-Type",
+      @"Access-Control-Expose-Headers" : @"Content-Type, X-Chupa-Binary"
+    } mutableCopy];
+    if ([mime isEqualToString:@"application/octet-stream"]) {
+      response_headers[@"X-Chupa-Binary"] = @"1";
+    }
+    NSHTTPURLResponse* response =
+        [[NSHTTPURLResponse alloc] initWithURL:url
+                                    statusCode:ipc_response.status
+                                   HTTPVersion:@"HTTP/1.1"
+                                  headerFields:response_headers];
+    [urlSchemeTask didReceiveResponse:response];
+    [urlSchemeTask didReceiveData:data];
+    [urlSchemeTask didFinish];
+    return;
+  }
+
   const chupa::Asset* asset = _assets ? _assets->find(uri) : nullptr;
   if (asset == nullptr) {
     NSError* error = [NSError errorWithDomain:NSURLErrorDomain
@@ -280,6 +335,12 @@ Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
     impl_->state = std::make_shared<MacState>();
     MacState& state = *impl_->state;
     state.config = std::move(config);
+    state.ipc.set_sender([weak = std::weak_ptr<MacState>(impl_->state)](
+                             std::string_view script) {
+      if (auto locked = weak.lock()) {
+        locked->post_script(script);
+      }
+    });
     state.resizable = state.config.resizable;
     state.decorations = state.config.decorations;
     state.devtools = state.config.devtools;
@@ -327,7 +388,8 @@ Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
     }
 
     ChupaSchemeHandler* scheme_handler =
-        [[ChupaSchemeHandler alloc] initWithAssets:state.assets];
+        [[ChupaSchemeHandler alloc] initWithState:std::weak_ptr<MacState>(impl_->state)
+                                           assets:state.assets];
     state.scheme_handler = scheme_handler;
     [web_configuration setURLSchemeHandler:scheme_handler forURLScheme:@"chupa"];
 

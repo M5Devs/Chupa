@@ -70,14 +70,26 @@ class Window {
   // Registers a typed IPC command. Argument and return types are deduced from
   // the callable; JSON values are decoded positionally from the invoke args.
   template <typename Callable>
-  void bind(std::string name, Callable&& callable) {
-    router().bind(std::move(name), std::forward<Callable>(callable));
+  void bind(std::string name, Callable&& callable, CommandOptions options = {}) {
+    router().bind(std::move(name), std::forward<Callable>(callable), std::move(options));
   }
 
   void bind_raw(std::string name,
-                std::function<nlohmann::json(const nlohmann::json&)> handler) {
-    router().bind_raw(std::move(name), std::move(handler));
+                std::function<nlohmann::json(const nlohmann::json&)> handler,
+                CommandOptions options = {}) {
+    router().bind_raw(std::move(name), std::move(handler), std::move(options));
   }
+
+  void bind_binary(std::string name, IpcRouter::BinaryHandler handler,
+                   CommandOptions options = {}) {
+    router().bind_binary(std::move(name), std::move(handler), std::move(options));
+  }
+
+  void allow_dev_origin(std::string origin) { router().allow_origin(std::move(origin)); }
+  void set_default_ipc_policy(CommandOptions policy) {
+    router().set_default_policy(std::move(policy));
+  }
+  Channel get_channel(std::uint64_t id) { return router().get_channel(id); }
 
   // C++ -> JS event.
   template <typename Payload = std::nullptr_t>
@@ -142,14 +154,26 @@ class App {
   }
 
   template <typename Callable>
-  void bind(std::string name, Callable&& callable) {
-    window().bind(std::move(name), std::forward<Callable>(callable));
+  void bind(std::string name, Callable&& callable, CommandOptions options = {}) {
+    window().bind(std::move(name), std::forward<Callable>(callable), std::move(options));
   }
 
   void bind_raw(std::string name,
-                std::function<nlohmann::json(const nlohmann::json&)> handler) {
-    window().bind_raw(std::move(name), std::move(handler));
+                std::function<nlohmann::json(const nlohmann::json&)> handler,
+                CommandOptions options = {}) {
+    window().bind_raw(std::move(name), std::move(handler), std::move(options));
   }
+
+  void bind_binary(std::string name, IpcRouter::BinaryHandler handler,
+                   CommandOptions options = {}) {
+    window().bind_binary(std::move(name), std::move(handler), std::move(options));
+  }
+
+  void allow_dev_origin(std::string origin) { window().allow_dev_origin(std::move(origin)); }
+  void set_default_ipc_policy(CommandOptions policy) {
+    window().set_default_ipc_policy(std::move(policy));
+  }
+  Channel get_channel(std::uint64_t id) { return window().get_channel(id); }
 
   template <typename Payload = std::nullptr_t>
   void emit(std::string_view event_name, Payload&& payload = nullptr) {

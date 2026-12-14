@@ -3,6 +3,7 @@
 
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
+#include <libsoup/soup.h>
 
 #include <algorithm>
 #include <atomic>
@@ -56,7 +57,104 @@ void on_evaluate_javascript_finished(GObject* source, GAsyncResult* result, gpoi
 
 struct ChupaSchemeHandler {
   std::shared_ptr<AssetBundle> assets;
+  IpcRouter* ipc = nullptr;
 };
+
+std::string scheme_origin(WebKitURISchemeRequest* request) {
+  WebKitWebView* webview = webkit_uri_scheme_request_get_web_view(request);
+  const gchar* uri = webview != nullptr ? webkit_web_view_get_uri(webview) : nullptr;
+  return uri != nullptr ? std::string(uri) : std::string("about:blank");
+}
+
+std::string read_request_body(WebKitURISchemeRequest* request) {
+#if defined(WEBKIT_CHECK_VERSION) && WEBKIT_CHECK_VERSION(2, 40, 0)
+  GInputStream* body = webkit_uri_scheme_request_get_http_body(request);
+  if (body == nullptr) {
+    return {};
+  }
+  std::string result;
+  char buffer[4096];
+  while (true) {
+    const gssize read = g_input_stream_read(body, buffer, sizeof(buffer), nullptr, nullptr);
+    if (read <= 0) {
+      break;
+    }
+    result.append(buffer, static_cast<std::size_t>(read));
+  }
+  g_object_unref(body);
+  return result;
+#else
+  (void)request;
+  return {};
+#endif
+}
+
+const char* status_reason(int status) {
+  switch (status) {
+    case 200:
+      return "OK";
+    case 204:
+      return "No Content";
+    case 403:
+      return "Forbidden";
+    case 404:
+      return "Not Found";
+    case 405:
+      return "Method Not Allowed";
+    default:
+      return "Internal Server Error";
+  }
+}
+
+void finish_not_found(WebKitURISchemeRequest* request);
+
+void finish_http_response(WebKitURISchemeRequest* request,
+                          const IpcRouter::HttpResponse& response) {
+#if defined(WEBKIT_CHECK_VERSION) && WEBKIT_CHECK_VERSION(2, 40, 0)
+  const gsize size = static_cast<gsize>(response.body.size());
+  GInputStream* stream = nullptr;
+  if (size == 0) {
+    stream = g_memory_input_stream_new();
+  } else {
+    gpointer data = g_malloc(size);
+    std::memcpy(data, response.body.data(), size);
+    stream = g_memory_input_stream_new_from_data(data, static_cast<gssize>(size), g_free);
+    if (stream == nullptr) {
+      g_free(data);
+      finish_not_found(request);
+      return;
+    }
+  }
+
+  WebKitURISchemeResponse* scheme_response =
+      webkit_uri_scheme_response_new(stream, static_cast<gint64>(size));
+  webkit_uri_scheme_response_set_status(scheme_response,
+                                        static_cast<guint>(response.status),
+                                        status_reason(response.status));
+  webkit_uri_scheme_response_set_content_type(scheme_response,
+                                               response.content_type.c_str());
+
+  SoupMessageHeaders* headers = soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
+  soup_message_headers_append(headers, "Content-Type", response.content_type.c_str());
+  soup_message_headers_append(headers, "Access-Control-Allow-Origin", "*");
+  soup_message_headers_append(headers, "Access-Control-Allow-Methods",
+                              "GET, POST, OPTIONS");
+  soup_message_headers_append(headers, "Access-Control-Allow-Headers", "Content-Type");
+  soup_message_headers_append(headers, "Access-Control-Expose-Headers",
+                              "Content-Type, X-Chupa-Binary");
+  if (response.content_type == "application/octet-stream") {
+    soup_message_headers_append(headers, "X-Chupa-Binary", "1");
+  }
+  webkit_uri_scheme_response_set_http_headers(scheme_response, headers);
+
+  webkit_uri_scheme_request_finish_with_response(request, scheme_response);
+  g_object_unref(scheme_response);
+  g_object_unref(stream);
+#else
+  (void)response;
+  finish_not_found(request);
+#endif
+}
 
 void finish_not_found(WebKitURISchemeRequest* request) {
   GError* error = g_error_new_literal(WEBKIT_NETWORK_ERROR,
@@ -70,6 +168,22 @@ void on_chupa_scheme_request(WebKitURISchemeRequest* request, gpointer user_data
   auto* handler = static_cast<ChupaSchemeHandler*>(user_data);
   if (handler == nullptr || !handler->assets) {
     finish_not_found(request);
+    return;
+  }
+
+  const gchar* request_uri = webkit_uri_scheme_request_get_uri(request);
+  const std::string uri = request_uri != nullptr ? std::string(request_uri) : std::string();
+  if (handler->ipc != nullptr && uri.rfind("chupa://__ipc/", 0) == 0) {
+#if defined(WEBKIT_CHECK_VERSION) && WEBKIT_CHECK_VERSION(2, 40, 0)
+    const gchar* raw_method = webkit_uri_scheme_request_get_http_method(request);
+    const std::string method = raw_method != nullptr ? std::string(raw_method) : "POST";
+#else
+    const std::string method = "POST";
+#endif
+    const std::string body = read_request_body(request);
+    const IpcRouter::HttpResponse response =
+        handler->ipc->handle_http(method, uri, body, scheme_origin(request));
+    finish_http_response(request, response);
     return;
   }
 
@@ -118,6 +232,37 @@ void destroy_chupa_scheme_handler(gpointer data) {
   delete static_cast<ChupaSchemeHandler*>(data);
 }
 
+void evaluate_js_on_webview(GtkWidget* webview, const std::string& script) {
+  if (webview == nullptr) {
+    return;
+  }
+#if defined(WEBKIT_CHECK_VERSION) && WEBKIT_CHECK_VERSION(2, 40, 0)
+  webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(webview), script.c_str(), -1,
+                                      nullptr, nullptr, nullptr,
+                                      on_evaluate_javascript_finished, nullptr);
+#else
+  webkit_web_view_run_javascript(WEBKIT_WEB_VIEW(webview), script.c_str(), nullptr,
+                                 on_evaluate_javascript_finished, nullptr);
+#endif
+}
+
+struct ScriptDispatch {
+  GWeakRef weak{};
+  std::string script;
+};
+
+gboolean run_script_dispatch(gpointer data) {
+  auto* dispatch = static_cast<ScriptDispatch*>(data);
+  GtkWidget* webview = GTK_WIDGET(g_weak_ref_get(&dispatch->weak));
+  if (webview != nullptr) {
+    evaluate_js_on_webview(webview, dispatch->script);
+    g_object_unref(webview);
+  }
+  g_weak_ref_clear(&dispatch->weak);
+  delete dispatch;
+  return G_SOURCE_REMOVE;
+}
+
 }  // namespace
 
 struct Window::Impl {
@@ -139,6 +284,19 @@ struct Window::Impl {
     quit_requested.store(true, std::memory_order_release);
     if (GMainLoop* active_loop = loop.load(std::memory_order_acquire)) {
       g_main_loop_quit(active_loop);
+    }
+  }
+
+  void post_script(std::string_view script) {
+    if (webview == nullptr) {
+      return;
+    }
+    auto* dispatch = new ScriptDispatch();
+    g_weak_ref_init(&dispatch->weak, webview);
+    dispatch->script.assign(script);
+    if (g_idle_add(run_script_dispatch, dispatch) == 0) {
+      g_weak_ref_clear(&dispatch->weak);
+      delete dispatch;
     }
   }
 
@@ -174,7 +332,14 @@ struct Window::Impl {
 
     // Route IPC envelopes first, then preserve M1 on_message semantics by
     // delivering every raw message to the user callback.
-    self->ipc.handle_message(message);
+    std::string origin = "about:blank";
+    if (self->webview != nullptr) {
+      const gchar* uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(self->webview));
+      if (uri != nullptr) {
+        origin = uri;
+      }
+    }
+    self->ipc.handle_message(message, origin);
 
     if (callback) {
       callback(std::string_view(message));
@@ -201,7 +366,7 @@ struct Window::Impl {
 
 Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
   impl_->config = std::move(config);
-  impl_->ipc.set_sender([this](std::string_view script) { eval_js(script); });
+  impl_->ipc.set_sender([this](std::string_view script) { impl_->post_script(script); });
 
   if (!ensure_gtk_initialized()) {
     throw std::runtime_error(
@@ -226,6 +391,7 @@ Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
 
   auto scheme_handler = std::make_unique<ChupaSchemeHandler>();
   scheme_handler->assets = impl_->assets;
+  scheme_handler->ipc = &impl_->ipc;
 
   WebKitWebContext* context = webkit_web_context_new();
   if (context == nullptr) {
@@ -334,14 +500,7 @@ void Window::eval_js(std::string_view script) {
     return;
   }
   const std::string owned = to_string(script);
-#if defined(WEBKIT_CHECK_VERSION) && WEBKIT_CHECK_VERSION(2, 40, 0)
-  webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(impl_->webview), owned.c_str(), -1,
-                                      nullptr, nullptr, nullptr,
-                                      on_evaluate_javascript_finished, nullptr);
-#else
-  webkit_web_view_run_javascript(WEBKIT_WEB_VIEW(impl_->webview), owned.c_str(), nullptr,
-                                 on_evaluate_javascript_finished, nullptr);
-#endif
+  evaluate_js_on_webview(impl_->webview, owned);
 }
 
 void Window::on_message(std::function<void(std::string_view)> cb) {

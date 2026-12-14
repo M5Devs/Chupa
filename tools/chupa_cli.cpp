@@ -874,13 +874,18 @@ public class ChupaActivity extends Activity {
   private final class ChupaBridge {
     @JavascriptInterface
     public void postMessage(String message) {
-      nativeOnMessage(message);
+      nativeOnMessage(message, currentOrigin());
     }
+  }
+
+  private String currentOrigin() {
+    String url = webView != null ? webView.getUrl() : null;
+    return url != null ? url : "about:blank";
   }
 
   private native void nativeInit(Activity activity, WebView webView);
 
-  private native void nativeOnMessage(String message);
+  private native void nativeOnMessage(String message, String origin);
 
   private native Object[] nativeResolveAsset(String url);
 

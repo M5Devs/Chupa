@@ -28,6 +28,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr wchar_t kWindowClassName[] = L"ChupaWindowClass";
+constexpr UINT kExecuteScriptMessage = WM_APP + 1;
 
 std::wstring utf8_to_wide(std::string_view value) {
   if (value.empty()) {
@@ -60,12 +61,12 @@ std::string wide_to_utf8(std::wstring_view value) {
   return result;
 }
 
-IStream* create_memory_stream(const Asset* asset) {
-  if (asset == nullptr || asset->data.empty()) {
+IStream* create_memory_stream(const std::uint8_t* data, std::size_t size) {
+  if (data == nullptr || size == 0) {
     return SHCreateMemStream(nullptr, 0);
   }
 
-  HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, asset->data.size());
+  HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, size);
   if (memory == nullptr) {
     return nullptr;
   }
@@ -74,7 +75,7 @@ IStream* create_memory_stream(const Asset* asset) {
     GlobalFree(memory);
     return nullptr;
   }
-  std::memcpy(target, asset->data.data(), asset->data.size());
+  std::memcpy(target, data, size);
   GlobalUnlock(memory);
 
   IStream* stream = nullptr;
@@ -83,6 +84,54 @@ IStream* create_memory_stream(const Asset* asset) {
     return nullptr;
   }
   return stream;
+}
+
+IStream* create_memory_stream(const Asset* asset) {
+  if (asset == nullptr) {
+    return SHCreateMemStream(nullptr, 0);
+  }
+  return create_memory_stream(asset->data.data(), asset->data.size());
+}
+
+IStream* create_memory_stream(const std::vector<std::uint8_t>& data) {
+  return create_memory_stream(data.data(), data.size());
+}
+
+std::vector<std::uint8_t> read_stream(IStream* stream) {
+  std::vector<std::uint8_t> result;
+  if (stream == nullptr) {
+    return result;
+  }
+  ULARGE_INTEGER start{};
+  start.QuadPart = 0;
+  stream->Seek(start, STREAM_SEEK_SET, nullptr);
+  std::uint8_t buffer[4096];
+  while (true) {
+    ULONG read = 0;
+    const HRESULT hr = stream->Read(buffer, static_cast<ULONG>(sizeof(buffer)), &read);
+    if (FAILED(hr) || read == 0) {
+      break;
+    }
+    result.insert(result.end(), buffer, buffer + read);
+  }
+  return result;
+}
+
+const wchar_t* status_reason(int status) {
+  switch (status) {
+    case 200:
+      return L"OK";
+    case 204:
+      return L"No Content";
+    case 403:
+      return L"Forbidden";
+    case 404:
+      return L"Not Found";
+    case 405:
+      return L"Method Not Allowed";
+    default:
+      return L"Internal Server Error";
+  }
 }
 
 }  // namespace
@@ -123,7 +172,7 @@ struct WindowsState : std::enable_shared_from_this<WindowsState> {
   bool flush_scripts_after_navigation = false;
 
   WindowsState() {
-    ipc.set_sender([this](std::string_view script) { eval_js(script); });
+    ipc.set_sender([this](std::string_view script) { post_script(script); });
     execute_handler =
         Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
             [](HRESULT, LPCWSTR) -> HRESULT { return S_OK; });
@@ -162,6 +211,17 @@ struct WindowsState : std::enable_shared_from_this<WindowsState> {
       PostMessageW(hwnd, WM_CLOSE, 0, 0);
     } else if (thread_id != 0) {
       PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
+    }
+  }
+
+  void post_script(std::string_view script) {
+    if (hwnd == nullptr) {
+      return;
+    }
+    auto* copy = new std::string(script);
+    if (PostMessageW(hwnd, kExecuteScriptMessage, 0,
+                     reinterpret_cast<LPARAM>(copy)) == FALSE) {
+      delete copy;
     }
   }
 
@@ -364,6 +424,49 @@ struct WindowsState : std::enable_shared_from_this<WindowsState> {
     const std::string uri = wide_to_utf8(uri_raw);
     CoTaskMemFree(uri_raw);
 
+    if (uri.rfind("chupa://__ipc/", 0) == 0) {
+      LPWSTR method_raw = nullptr;
+      std::string method = "POST";
+      if (SUCCEEDED(request->get_Method(&method_raw)) && method_raw != nullptr) {
+        method = wide_to_utf8(method_raw);
+        CoTaskMemFree(method_raw);
+      }
+      ComPtr<IStream> content;
+      request->get_Content(&content);
+      const std::vector<std::uint8_t> body_bytes = read_stream(content.Get());
+      const std::string body(body_bytes.begin(), body_bytes.end());
+
+      std::string origin = "about:blank";
+      LPWSTR source_raw = nullptr;
+      if (webview && SUCCEEDED(webview->get_Source(&source_raw)) && source_raw != nullptr) {
+        origin = wide_to_utf8(source_raw);
+        CoTaskMemFree(source_raw);
+      }
+
+      const IpcRouter::HttpResponse ipc_response =
+          ipc.handle_http(method, uri, body, origin);
+      ComPtr<IStream> ipc_stream;
+      ipc_stream.Attach(create_memory_stream(ipc_response.body));
+      std::wstring headers = L"Content-Type: ";
+      headers += utf8_to_wide(ipc_response.content_type);
+      headers += L"\r\nAccess-Control-Allow-Origin: *\r\n";
+      headers += L"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
+      headers += L"Access-Control-Allow-Headers: Content-Type\r\n";
+      headers += L"Access-Control-Expose-Headers: Content-Type, X-Chupa-Binary\r\n";
+      if (ipc_response.content_type == "application/octet-stream") {
+        headers += L"X-Chupa-Binary: 1\r\n";
+      }
+
+      ComPtr<ICoreWebView2WebResourceResponse> ipc_web_response;
+      if (SUCCEEDED(environment->CreateWebResourceResponse(
+              ipc_stream.Get(), ipc_response.status,
+              status_reason(ipc_response.status), headers.c_str(), &ipc_web_response)) &&
+          ipc_web_response) {
+        args->put_Response(ipc_web_response.Get());
+      }
+      return S_OK;
+    }
+
     const Asset* asset = assets ? assets->find(uri) : nullptr;
     ComPtr<IStream> stream;
     stream.Attach(create_memory_stream(asset));
@@ -417,8 +520,14 @@ struct WindowsState : std::enable_shared_from_this<WindowsState> {
       }
     }
 
+    std::string origin = "about:blank";
+    LPWSTR source_raw = nullptr;
+    if (SUCCEEDED(args->get_Source(&source_raw)) && source_raw != nullptr) {
+      origin = wide_to_utf8(source_raw);
+      CoTaskMemFree(source_raw);
+    }
     auto callback = message_callback;
-    ipc.handle_message(message);
+    ipc.handle_message(message, origin);
     if (callback) {
       callback(std::string_view(message));
     }
@@ -442,6 +551,13 @@ LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpar
   }
 
   switch (message) {
+    case kExecuteScriptMessage:
+      if (self != nullptr && lparam != 0) {
+        std::unique_ptr<std::string> script(reinterpret_cast<std::string*>(lparam));
+        self->eval_js(*script);
+      }
+      return 0;
+
     case WM_SIZE:
       if (self != nullptr && self->controller) {
         RECT bounds{};
@@ -538,6 +654,12 @@ Window::Window(AppConfig config) : impl_(std::make_unique<Impl>()) {
   impl_->state = std::make_shared<WindowsState>();
   WindowsState& state = *impl_->state;
   state.config = std::move(config);
+  state.ipc.set_sender([weak = std::weak_ptr<WindowsState>(impl_->state)](
+                           std::string_view script) {
+    if (auto locked = weak.lock()) {
+      locked->post_script(script);
+    }
+  });
   state.min_width = std::max(0, state.config.min_width);
   state.min_height = std::max(0, state.config.min_height);
   state.resizable = state.config.resizable;
